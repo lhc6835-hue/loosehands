@@ -60,8 +60,8 @@ class Showcase {
   }
 }
 function heroIn(sc, x, wid = 'fists') {
-  const h = new Character(sc, { x, y: 0, w: 70, h: 80, team: 'player', handR: WEAPONS[wid].handR });
-  h.eyeX = 0.12; h.onGround = true; h.home = x; sc.chars.push(h); return h;
+  const h = new Character(sc, { x, y: 0, w: 76, h: 74, team: 'player', handR: WEAPONS[wid].handR, keyScale: 1, lw: 3.5 });
+  h.eyeX = 0.08; h.onGround = true; h.home = x; sc.chars.push(h); return h;
 }
 function comboBrain(h, list, gap = 2.6) {
   let t = 1.2, i = -1;
@@ -411,7 +411,7 @@ export class MapScene {
     }
     // hero marker
     ctx.save(); ctx.translate(this.marker.x, this.marker.y + 22 + Math.abs(Math.sin(this.t * 5)) * -6);
-    drawBlob(ctx, { w: 36, h: 40, facing: 1, eyes: {}, lw: 3, seed: 1, eyeX: 0.12, eyeR: 2 });
+    drawBlob(ctx, { w: 40, h: 39, facing: 1, eyes: {}, lw: 3, seed: 1, eyeR: 2 });
     ctx.restore();
     // HUD
     const p = this.run, stt = p.stats();

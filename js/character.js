@@ -184,7 +184,7 @@ export class Character {
   }
   onBounce(impact) { this.game.onGroundBounce(this, impact); }
   onLand(impact) {
-    this.sqv += Math.min(impact, 1400) * 0.0042;
+    this.sqv += Math.min(impact, 1400) * 0.0032;
     if (impact > 500) this.game.fx.dust(this.x, this.y, 5, 0, 0.9);
   }
 
@@ -192,10 +192,10 @@ export class Character {
   animate(dt) {
     this.anim += dt;
     // squash spring
-    const k = 260, c = 15;
+    const k = 300, c = 19;
     this.sqv += (-(this.sq) * k - this.sqv * c) * dt;
     this.sq += this.sqv * dt;
-    this.sq = clamp(this.sq, -0.45, 0.5);
+    this.sq = clamp(this.sq, -0.22, 0.4);
     // lean
     const targetLean = this.moveLean + (this.move ? 0 : clamp(this.vx / 2400, -0.12, 0.12) * this.facing);
     this.lean = damp(this.lean, targetLean, 22, dt);
@@ -204,13 +204,14 @@ export class Character {
     if (this.onGround && sp > 40 && !this.move) {
       const prev = this.legPhase;
       this.legPhase += dt * (6 + sp * 0.03);
-      const lift = Math.min(1, sp / 300) * 9;
-      this.legL = [Math.sin(this.legPhase) * 7, Math.max(0, Math.sin(this.legPhase)) * lift];
-      this.legR = [Math.sin(this.legPhase + Math.PI) * 7, Math.max(0, Math.sin(this.legPhase + Math.PI)) * lift];
+      const lift = Math.min(1, sp / 300) * 5.5;
+      this.legL = [Math.sin(this.legPhase) * 5, Math.max(0, Math.sin(this.legPhase)) * lift];
+      this.legR = [Math.sin(this.legPhase + Math.PI) * 5, Math.max(0, Math.sin(this.legPhase + Math.PI)) * lift];
+      this.bob = Math.abs(Math.cos(this.legPhase)) * 1.5;
       if (Math.floor(prev / Math.PI) !== Math.floor(this.legPhase / Math.PI)) this.onStep();
     } else if (!this.onGround) {
       const t = clamp(this.vy / 900, -1, 1);
-      this.legL = damp2(this.legL, [-3, 4 + t * 3], dt); this.legR = damp2(this.legR, [3, 4 - t * 3], dt);
+      this.legL = damp2(this.legL, [-2, 3 + t * 2], dt); this.legR = damp2(this.legR, [2, 3 - t * 2], dt);
     } else {
       this.legL = damp2(this.legL, [0, 0], dt); this.legR = damp2(this.legR, [0, 0], dt);
     }
@@ -269,7 +270,7 @@ export class Character {
   blobOpts(px, py) {
     const scale = this.scale;
     return {
-      w: this.w * scale, h: this.h * scale, sq: this.sq + this.moveSq, lean: this.lean, facing: this.facing,
+      w: this.w * scale, h: this.h * scale, sq: this.sq + (this.moveSq < 0 ? this.moveSq * 0.35 : this.moveSq), lean: this.lean, facing: this.facing,
       legL: this.legL, legR: this.legR, fill: this.fill, lw: this.lw, seed: this.seed, shape: this.shape,
       eyes: this.faceState(), flash: this.flash > 0, noLegs: this.noLegs, pattern: this.patternType ? hatch(this.game.ctx, this.patternType) : null,
       faceInk: (this.patternType === 'dark' || this.fill === INK) ? PAPER : null,

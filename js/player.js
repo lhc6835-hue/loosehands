@@ -8,7 +8,7 @@ import { GOLD, ACCENT, INK } from './draw.js';
 
 export class Player extends Character {
   constructor(game, x, y, st, weaponId, tech) {
-    super(game, { x, y, w: 70, h: 80, hp: st.maxHp, team: 'player', handR: WEAPONS[weaponId].handR, shape: 'blob' });
+    super(game, { x, y, w: 76, h: 74, hp: st.maxHp, team: 'player', handR: WEAPONS[weaponId].handR, shape: 'blob', keyScale: 1, lw: 3.5 });
     this.st = st;
     this.weapon = WEAPONS[weaponId];
     this.tech = tech || {};
@@ -22,7 +22,7 @@ export class Player extends Character {
     this.parryT = 0; this.held = null; this.holdT = 0;
     this.hurtT = 0; this.counterReady = 0;
     this.lightHeld = 0;
-    this.eyeX = 0.12;
+    this.eyeX = 0.08;
     this.stepDust = 0;
     this.hitCounter = 0;
     this.lungeMul = 1;
@@ -144,7 +144,7 @@ export class Player extends Character {
   jump(v, air) {
     this.endMove();
     this.vy = -v * this.st.jump; this.onGround = false; this.coyote = 0; this.buf.jump = 0;
-    this.sqv = -3.4;
+    this.sqv = -2.4;
     sfx('jump');
     if (air) { this.game.fx.ring(this.x, this.y, 10, 200, 0.2, 3); this.game.fx.dust(this.x, this.y, 3, 0, 0.7); }
     else this.game.fx.dust(this.x, this.y, 4, 0, 0.8);
@@ -159,7 +159,7 @@ export class Player extends Character {
     if (!this.onGround) this.airDashed = true;
     this.inv = Math.max(this.inv, 0.2); this.dodgeWindow = 0.2;
     this.vx = this.dashDir * 1000 * this.st.speed; this.vy = 0;
-    this.sq = -0.15; this.sqv = -2;
+    this.sq = -0.08; this.sqv = -1;
     sfx('dash');
     this.game.fx.dust(this.x, this.y, 5, -this.dashDir, 1.1);
     this.game.fx.ring(this.x - this.dashDir * 20, this.cy, 12, 220, 0.18, 3);
@@ -169,7 +169,7 @@ export class Player extends Character {
     this.dashT -= dt;
     this.gravScale = 0; this.vy = 0;
     this.vx = this.dashDir * 1000 * this.st.speed;
-    this.moveLean = 0.25; this.moveSq = -0.12;
+    this.moveLean = 0.25; this.moveSq = 0.04;
     if (this.dodgeWindow > 0) this.dodgeWindow -= dt;
     this.ghostT -= dt;
     if (this.ghostT <= 0) { this.ghostT = 0.022; const s = this.silhouette(); this.game.fx.ghost((ctx, k) => Character.drawSilhouette(ctx, s, k), 0.2); }

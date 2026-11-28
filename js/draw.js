@@ -1,5 +1,5 @@
 // ---------- ink drawing toolkit: line boil, blobs, hands, hand-lettering ----------
-import { hash2, clamp, TAU } from './util.js';
+import { hash2, clamp, TAU, noise1 } from './util.js';
 
 export const INK = '#1c1c1e';
 export const PAPER = '#fbfaf6';
@@ -27,9 +27,47 @@ export function smoothClosed(p, pts) {
   p.closePath();
 }
 
+// dense closed Catmull-Rom sampling (curve passes through every control point)
+export function catmullClosed(pts, seg = 5) {
+  const n = pts.length / 2, out = [];
+  const P = (i, k) => pts[2 * (((i % n) + n) % n) + k];
+  for (let i = 0; i < n; i++) {
+    for (let s = 0; s < seg; s++) {
+      const t = s / seg, t2 = t * t, t3 = t2 * t;
+      for (let k = 0; k < 2; k++) {
+        const p0 = P(i - 1, k), p1 = P(i, k), p2 = P(i + 1, k), p3 = P(i + 2, k);
+        out.push(0.5 * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 + (-p0 + 3 * p1 - 3 * p2 + p3) * t3));
+      }
+    }
+  }
+  return out;
+}
+export function polyPath(d) {
+  const p = new Path2D();
+  p.moveTo(d[0], d[1]);
+  for (let i = 2; i < d.length; i += 2) p.lineTo(d[i], d[i + 1]);
+  p.closePath();
+  return p;
+}
+// pen-pressure stroke: width swells and thins along the line like a real marker
+export function pressureStroke(ctx, d, lw, seed, closed = true) {
+  const n = d.length / 2, run = 3;
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  const last = closed ? n : n - 1;
+  for (let i = 0; i < last; i += run) {
+    const pr = 0.86 + 0.28 * (noise1(i * 0.09 + seed * 0.37) * 0.5 + 0.5) + jit(seed + i, 0.03);
+    ctx.lineWidth = lw * pr;
+    ctx.beginPath();
+    ctx.moveTo(d[2 * i], d[2 * i + 1]);
+    for (let k = 1; k <= run && i + k <= last; k++) { const j = (i + k) % n; ctx.lineTo(d[2 * j], d[2 * j + 1]); }
+    ctx.stroke();
+  }
+}
+
 export const SHAPES = {
   // normalized x (-1..1 of half width), y (0..-1 of height), feet at y=0
-  blob: [-0.80, -0.16, -0.95, -0.44, -0.86, -0.76, -0.52, -0.97, -0.02, -1.03, 0.47, -0.97, 0.80, -0.76, 0.96, -0.44, 0.86, -0.16, 0.45, -0.20, 0, -0.21, -0.45, -0.20],
+  // traced from the original sketch (1:1 box, dome peaks slightly toward facing side, flares near the bottom)
+  blob: [-0.95, -0.12, -1.0, -0.27, -0.98, -0.40, -0.94, -0.51, -0.88, -0.61, -0.79, -0.70, -0.67, -0.79, -0.50, -0.88, -0.30, -0.95, -0.04, -0.995, 0.22, -1.0, 0.45, -0.98, 0.62, -0.93, 0.75, -0.86, 0.84, -0.76, 0.90, -0.65, 0.95, -0.53, 0.98, -0.42, 1.0, -0.31, 0.99, -0.21, 0.95, -0.12, 0.48, -0.17, 0.0, -0.185, -0.42, -0.16],
   tall: [-0.70, -0.14, -0.86, -0.50, -0.78, -0.84, -0.42, -1.02, 0.02, -1.06, 0.44, -1.0, 0.76, -0.84, 0.86, -0.5, 0.74, -0.14, 0.4, -0.2, 0, -0.21, -0.4, -0.2],
   wide: [-0.92, -0.16, -1.02, -0.40, -0.92, -0.66, -0.58, -0.88, 0.0, -0.96, 0.58, -0.88, 0.92, -0.66, 1.02, -0.40, 0.92, -0.16, 0.45, -0.2, 0, -0.22, -0.45, -0.2],
   spiky: [-0.80, -0.16, -0.97, -0.44, -1.05, -0.62, -0.84, -0.74, -0.80, -0.96, -0.52, -0.92, -0.32, -1.12, -0.08, -0.98, 0.18, -1.14, 0.38, -0.96, 0.70, -1.0, 0.78, -0.76, 1.04, -0.6, 0.94, -0.42, 0.86, -0.16, 0.45, -0.2, 0, -0.21, -0.45, -0.2],
@@ -64,54 +102,51 @@ export function hatch(ctx, type) {
  */
 export function drawBlob(ctx, o) {
   const w = o.w, h = o.h, hw = w / 2, facing = o.facing || 1;
-  const sq = o.sq || 0, lean = o.lean || 0;
-  const sx = 1 + sq * 0.7, sy = 1 - sq;
-  const seed = o.seed || 1, amp = o.jitter ?? 1.1;
+  const sq = clamp(o.sq || 0, -0.12, 0.36), lean = o.lean || 0;
+  const sx = 1 + sq * 0.75, sy = 1 - sq;
+  const seed = o.seed || 1, amp = (o.jitter ?? 0.6) * Math.max(0.8, Math.sqrt(w / 74));
   const shape = SHAPES[o.shape || 'blob'];
   const lw = o.lw || 4;
   const ink = o.flash ? PAPER : (o.ink || INK);
   const fill = o.flash ? INK : (o.fill || PAPER);
-  // body points
+  // control points: static hand-made wobble + boiling jitter
   const pts = new Array(shape.length);
   for (let i = 0; i < shape.length; i += 2) {
-    let nx = shape[i] * facing, ny = shape[i + 1];
+    const nx = shape[i] * facing, ny = shape[i + 1];
     let x = nx * hw * sx, y = ny * h * sy;
-    x += lean * -y * facing * 0.55; // top leans forward
-    pts[i] = x + jit(seed + i * 3.1, amp);
-    pts[i + 1] = y + jit(seed + i * 5.7, amp);
+    x += lean * -y * facing * 0.38;
+    const wob = (hash2(seed, i) * 2 - 1) * 0.35;
+    pts[i] = x + wob + jit(seed + i * 3.1, amp);
+    pts[i + 1] = y + (hash2(seed + 9, i) * 2 - 1) * 0.25 + jit(seed + i * 5.7, amp * 0.8);
   }
-  const body = new Path2D(); smoothClosed(body, pts);
-  ctx.lineJoin = 'round'; ctx.lineCap = 'round';
-  const legs = [];
+  const bodyD = catmullClosed(pts, 5);
+  const parts = [];
   if (!o.noLegs) {
-    const spread = (o.legSpread || 0.64) * hw * sx;
-    const lh = h * 0.27 * sy, lwid = hw * 0.42 * sx;
+    const spread = (o.legSpread || 0.70) * hw * sx;
+    const lh = h * (o.legH || 0.17) * sy, lwid = hw * 0.5 * sx;
     const legOff = [o.legL || [0, 0], o.legR || [0, 0]];
     for (let k = 0; k < 2; k++) {
-      const cx = (k === 0 ? -spread : spread) + legOff[k][0] * facing;
+      const cx = (k === 0 ? -spread : spread) * facing + legOff[k][0] * facing;
       const lift = legOff[k][1];
-      const p = new Path2D();
-      const x0 = cx - lwid / 2, y0 = -lh - h * 0.06, y1 = -lift;
-      const r = Math.min(7, lwid / 2);
-      const jx = jit(seed + 40 + k, amp), jy = jit(seed + 50 + k, amp * 0.6);
-      p.moveTo(x0 + jx, y0);
-      p.lineTo(x0 + jx * 0.5, y1 - r);
-      p.quadraticCurveTo(x0, y1 + jy, x0 + r, y1 + jy);
-      p.lineTo(x0 + lwid - r, y1 + jy);
-      p.quadraticCurveTo(x0 + lwid, y1 + jy, x0 + lwid - jx * 0.5, y1 - r);
-      p.lineTo(x0 + lwid - jx, y0);
-      p.closePath();
-      legs.push(p);
+      const x0 = cx - lwid / 2, x1 = cx + lwid / 2, y0 = -lh - h * 0.12, y1 = -lift;
+      const j = (q) => jit(seed + 40 + k * 10 + q, amp * 0.5);
+      const lp = [x0 + j(1), y0, x0 + j(2) - 0.5, y1 - lh * 0.45, x0 + 2 + j(3), y1 - 1.5, (x0 + x1) / 2 + j(4), y1 + 0.8 + j(5) * 0.4, x1 - 2 + j(6), y1 - 1.5, x1 + 0.5 + j(7), y1 - lh * 0.45, x1 + j(8), y0];
+      parts.push(catmullClosed(lp, 4));
     }
   }
-  ctx.strokeStyle = ink; ctx.lineWidth = lw * 2;
-  for (const l of legs) ctx.stroke(l);
-  ctx.stroke(body);
+  parts.push(bodyD);
+  ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  ctx.strokeStyle = ink;
+  parts.forEach((d, i) => pressureStroke(ctx, d, lw * 2, seed + i * 17));
+  // a tiny pen lift/overshoot where the stroke started (like the sketch)
+  if (!o.noLegs && o.eyes !== false) {
+    const bx = pts[0], by = pts[1];
+    ctx.lineWidth = lw * 1.1; ctx.beginPath(); ctx.moveTo(bx - facing * 1, by + 2); ctx.lineTo(bx - facing * (3 + jit(seed, 1)), by + 7); ctx.stroke();
+  }
   ctx.fillStyle = fill;
-  for (const l of legs) ctx.fill(l);
-  ctx.fill(body);
-  if (o.pattern) { ctx.fillStyle = o.pattern; ctx.globalAlpha *= 0.9; ctx.fill(body); ctx.globalAlpha /= 0.9; }
-  // face
+  const paths = parts.map(polyPath);
+  for (const p of paths) ctx.fill(p);
+  if (o.pattern) { ctx.fillStyle = o.pattern; ctx.globalAlpha *= 0.9; ctx.fill(paths[paths.length - 1]); for (let i = 0; i < paths.length - 1; i++) ctx.fill(paths[i]); ctx.globalAlpha /= 0.9; }
   if (o.eyes !== false) drawFace(ctx, o, sx, sy, o.flash ? ink : (o.faceInk || ink));
 }
 
@@ -119,11 +154,11 @@ export function drawFace(ctx, o, sx, sy, ink) {
   const w = o.w, h = o.h, hw = w / 2, facing = o.facing || 1;
   const e = o.eyes || {};
   const lean = o.lean || 0;
-  const ey = -h * (o.eyeY || 0.55) * sy;
+  const ey = -h * (o.eyeY || 0.54) * sy;
   const lookX = (e.lookX || 0) * 2, lookY = (e.lookY || 0) * 2;
-  const baseX = (o.eyeX ?? 0.08) * hw * facing * sx + lean * -ey * facing * 0.55;
-  const sp = (o.eyeSpread || 0.22) * hw * sx;
-  const er = o.eyeR || 2.9;
+  const baseX = (o.eyeX ?? 0.08) * hw * facing * sx + lean * -ey * facing * 0.38;
+  const sp = (o.eyeSpread || 0.21) * hw * sx;
+  const er = o.eyeR || 2.4;
   const elw = 2.6 * Math.max(1, er / 2.9);
   ctx.fillStyle = ink; ctx.strokeStyle = ink; ctx.lineWidth = elw; ctx.lineCap = 'round';
   const type = e.type || 'dot';
@@ -140,7 +175,7 @@ export function drawFace(ctx, o, sx, sy, ink) {
       ctx.arc(x, y + er * 0.6, er * 1.3, Math.PI * 1.1, Math.PI * 1.9); ctx.stroke();
     } else if (type === 'big') {
       ctx.arc(x, y, er * 1.7, 0, TAU); ctx.fill();
-    } else { ctx.arc(x, y, er, 0, TAU); ctx.fill(); }
+    } else { ctx.ellipse(x + jit(k * 3 + 1, 0.25), y + jit(k * 5 + 2, 0.25), er * 1.05, er * 0.95, jit(k + 7, 0.4), 0, TAU); ctx.fill(); }
     if (e.brow) { // angry brows
       const bx = x, by = y - er * 3.2;
       ctx.beginPath();
@@ -187,18 +222,16 @@ export function drawHand(ctx, x, y, r, o = {}) {
   ctx.rotate(ang);
   const along = r * (1 + st * 0.9), perp = r / (1 + st * 0.35);
   ctx.translate(-r * st * 0.45, 0); // stretch trails behind the leading edge
-  const p = new Path2D();
   const pts = [];
-  const N = 12;
+  const N = 9;
   for (let i = 0; i < N; i++) {
     const a = (i / N) * TAU;
-    // leading edge slightly flatter for punch impact feel
-    let rx = along, ry = perp;
-    const cx = Math.cos(a) * rx + jit(seed + i * 2.3, 0.7), cy = Math.sin(a) * ry + jit(seed + i * 4.1, 0.7);
-    pts.push(cx, cy);
+    const rr = 1 + (hash2(seed, i) * 2 - 1) * 0.025;
+    pts.push(Math.cos(a) * along * rr + jit(seed + i * 2.3, 0.45), Math.sin(a) * perp * rr + jit(seed + i * 4.1, 0.45));
   }
-  smoothClosed(p, pts);
-  ctx.lineWidth = lw * 2; ctx.strokeStyle = ink; ctx.stroke(p);
+  const d = catmullClosed(pts, 4);
+  const p = polyPath(d);
+  ctx.strokeStyle = ink; pressureStroke(ctx, d, lw * 2, seed + 3);
   ctx.fillStyle = fill; ctx.fill(p);
   if (o.glow) { ctx.fillStyle = o.glow; ctx.globalAlpha = (o.alpha ?? 1) * (o.glowA ?? 0.6); ctx.fill(p); ctx.globalAlpha = o.alpha ?? 1; }
   ctx.rotate(-ang);
