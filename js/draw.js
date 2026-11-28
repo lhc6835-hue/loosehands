@@ -1,0 +1,323 @@
+// ---------- ink drawing toolkit: line boil, blobs, hands, hand-lettering ----------
+import { hash2, clamp, TAU } from './util.js';
+
+export const INK = '#1c1c1e';
+export const PAPER = '#fbfaf6';
+export const PAPER2 = '#f1efe7';
+export const GREY = '#bdbcb5';
+export const LIGHT = '#dcdbd3';
+export const ACCENT = '#ff4a3d';
+export const GOLD = '#ffc23d';
+export const BLUE = '#3d8bff';
+export const GREEN = '#33c27a';
+export const FONT_T = '"Permanent Marker", "Comic Sans MS", cursive';
+export const FONT_H = '"Patrick Hand", "Comic Sans MS", cursive';
+
+export const Boil = { tick: 0, enabled: true, fps: 10 };
+export function updateBoil(t) { Boil.tick = Boil.enabled ? Math.floor(t * Boil.fps) : 0; }
+export function jit(seed, amp = 1) { return (hash2(seed * 1.731 + 0.13, Boil.tick * 3.17 + 0.71) * 2 - 1) * amp; }
+
+// quadratic-midpoint smooth closed curve through flat point list
+export function smoothClosed(p, pts) {
+  const n = pts.length / 2;
+  const mx = (i) => (pts[2 * (i % n)] + pts[2 * ((i + 1) % n)]) / 2;
+  const my = (i) => (pts[2 * (i % n) + 1] + pts[2 * ((i + 1) % n) + 1]) / 2;
+  p.moveTo(mx(0), my(0));
+  for (let i = 1; i <= n; i++) p.quadraticCurveTo(pts[2 * (i % n)], pts[2 * (i % n) + 1], mx(i), my(i));
+  p.closePath();
+}
+
+export const SHAPES = {
+  // normalized x (-1..1 of half width), y (0..-1 of height), feet at y=0
+  blob: [-0.80, -0.16, -0.95, -0.44, -0.86, -0.76, -0.52, -0.97, -0.02, -1.03, 0.47, -0.97, 0.80, -0.76, 0.96, -0.44, 0.86, -0.16, 0.45, -0.20, 0, -0.21, -0.45, -0.20],
+  tall: [-0.70, -0.14, -0.86, -0.50, -0.78, -0.84, -0.42, -1.02, 0.02, -1.06, 0.44, -1.0, 0.76, -0.84, 0.86, -0.5, 0.74, -0.14, 0.4, -0.2, 0, -0.21, -0.4, -0.2],
+  wide: [-0.92, -0.16, -1.02, -0.40, -0.92, -0.66, -0.58, -0.88, 0.0, -0.96, 0.58, -0.88, 0.92, -0.66, 1.02, -0.40, 0.92, -0.16, 0.45, -0.2, 0, -0.22, -0.45, -0.2],
+  spiky: [-0.80, -0.16, -0.97, -0.44, -1.05, -0.62, -0.84, -0.74, -0.80, -0.96, -0.52, -0.92, -0.32, -1.12, -0.08, -0.98, 0.18, -1.14, 0.38, -0.96, 0.70, -1.0, 0.78, -0.76, 1.04, -0.6, 0.94, -0.42, 0.86, -0.16, 0.45, -0.2, 0, -0.21, -0.45, -0.2],
+  round: [-0.84, -0.20, -1.0, -0.5, -0.80, -0.86, -0.36, -1.03, 0.1, -1.04, 0.56, -0.92, 0.9, -0.62, 0.96, -0.34, 0.8, -0.16, 0.4, -0.2, 0, -0.22, -0.4, -0.2],
+  ghost: [-0.9, -0.05, -0.96, -0.46, -0.84, -0.78, -0.5, -0.98, 0, -1.03, 0.5, -0.98, 0.84, -0.78, 0.96, -0.46, 0.9, -0.05, 0.6, -0.16, 0.32, 0.0, 0.02, -0.16, -0.28, 0.0, -0.6, -0.16],
+  crown: [-0.84, -0.16, -0.98, -0.46, -0.9, -0.8, -0.8, -1.12, -0.54, -0.9, -0.28, -1.16, 0, -0.92, 0.28, -1.16, 0.54, -0.9, 0.8, -1.12, 0.9, -0.8, 0.98, -0.46, 0.84, -0.16, 0.45, -0.2, 0, -0.21, -0.45, -0.2],
+};
+
+const patterns = {};
+export function hatch(ctx, type) {
+  if (patterns[type]) return patterns[type];
+  const c = document.createElement('canvas');
+  const s = type === 'dots' ? 12 : 14;
+  c.width = c.height = s;
+  const g = c.getContext('2d');
+  g.fillStyle = type === 'dark' ? '#55544f' : PAPER; g.fillRect(0, 0, s, s);
+  g.strokeStyle = type === 'dark' ? '#3a3936' : '#8e8d86'; g.lineWidth = 1.6; g.lineCap = 'round';
+  if (type === 'diag' || type === 'cross' || type === 'dark') {
+    g.beginPath(); g.moveTo(-2, s + 2); g.lineTo(s + 2, -2); g.moveTo(-2, 2); g.lineTo(2, -2); g.moveTo(s - 2, s + 2); g.lineTo(s + 2, s - 2); g.stroke();
+  }
+  if (type === 'cross') { g.beginPath(); g.moveTo(-2, -2); g.lineTo(s + 2, s + 2); g.stroke(); }
+  if (type === 'dots') { g.fillStyle = '#8e8d86'; g.beginPath(); g.arc(3, 3, 1.5, 0, TAU); g.arc(9, 9, 1.5, 0, TAU); g.fill(); }
+  if (type === 'lines') { g.beginPath(); g.moveTo(0, 4); g.lineTo(s, 4); g.moveTo(0, 11); g.lineTo(s, 11); g.stroke(); }
+  if (type === 'grey') { g.fillStyle = '#d6d5cd'; g.fillRect(0, 0, s, s); }
+  patterns[type] = ctx.createPattern(c, 'repeat');
+  return patterns[type];
+}
+
+/**
+ * Draw a blob creature body (legs + body + face). Origin = feet center.
+ * o: {w,h,sq,lean,facing,legL,legR,legSpread,fill,lw,seed,shape,eyes,ink,noLegs,flash}
+ */
+export function drawBlob(ctx, o) {
+  const w = o.w, h = o.h, hw = w / 2, facing = o.facing || 1;
+  const sq = o.sq || 0, lean = o.lean || 0;
+  const sx = 1 + sq * 0.7, sy = 1 - sq;
+  const seed = o.seed || 1, amp = o.jitter ?? 1.1;
+  const shape = SHAPES[o.shape || 'blob'];
+  const lw = o.lw || 4;
+  const ink = o.flash ? PAPER : (o.ink || INK);
+  const fill = o.flash ? INK : (o.fill || PAPER);
+  // body points
+  const pts = new Array(shape.length);
+  for (let i = 0; i < shape.length; i += 2) {
+    let nx = shape[i] * facing, ny = shape[i + 1];
+    let x = nx * hw * sx, y = ny * h * sy;
+    x += lean * -y * facing * 0.55; // top leans forward
+    pts[i] = x + jit(seed + i * 3.1, amp);
+    pts[i + 1] = y + jit(seed + i * 5.7, amp);
+  }
+  const body = new Path2D(); smoothClosed(body, pts);
+  ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  const legs = [];
+  if (!o.noLegs) {
+    const spread = (o.legSpread || 0.64) * hw * sx;
+    const lh = h * 0.27 * sy, lwid = hw * 0.42 * sx;
+    const legOff = [o.legL || [0, 0], o.legR || [0, 0]];
+    for (let k = 0; k < 2; k++) {
+      const cx = (k === 0 ? -spread : spread) + legOff[k][0] * facing;
+      const lift = legOff[k][1];
+      const p = new Path2D();
+      const x0 = cx - lwid / 2, y0 = -lh - h * 0.06, y1 = -lift;
+      const r = Math.min(7, lwid / 2);
+      const jx = jit(seed + 40 + k, amp), jy = jit(seed + 50 + k, amp * 0.6);
+      p.moveTo(x0 + jx, y0);
+      p.lineTo(x0 + jx * 0.5, y1 - r);
+      p.quadraticCurveTo(x0, y1 + jy, x0 + r, y1 + jy);
+      p.lineTo(x0 + lwid - r, y1 + jy);
+      p.quadraticCurveTo(x0 + lwid, y1 + jy, x0 + lwid - jx * 0.5, y1 - r);
+      p.lineTo(x0 + lwid - jx, y0);
+      p.closePath();
+      legs.push(p);
+    }
+  }
+  ctx.strokeStyle = ink; ctx.lineWidth = lw * 2;
+  for (const l of legs) ctx.stroke(l);
+  ctx.stroke(body);
+  ctx.fillStyle = fill;
+  for (const l of legs) ctx.fill(l);
+  ctx.fill(body);
+  if (o.pattern) { ctx.fillStyle = o.pattern; ctx.globalAlpha *= 0.9; ctx.fill(body); ctx.globalAlpha /= 0.9; }
+  // face
+  if (o.eyes !== false) drawFace(ctx, o, sx, sy, o.flash ? ink : (o.faceInk || ink));
+}
+
+export function drawFace(ctx, o, sx, sy, ink) {
+  const w = o.w, h = o.h, hw = w / 2, facing = o.facing || 1;
+  const e = o.eyes || {};
+  const lean = o.lean || 0;
+  const ey = -h * (o.eyeY || 0.55) * sy;
+  const lookX = (e.lookX || 0) * 2, lookY = (e.lookY || 0) * 2;
+  const baseX = (o.eyeX ?? 0.08) * hw * facing * sx + lean * -ey * facing * 0.55;
+  const sp = (o.eyeSpread || 0.22) * hw * sx;
+  const er = o.eyeR || 2.9;
+  const elw = 2.6 * Math.max(1, er / 2.9);
+  ctx.fillStyle = ink; ctx.strokeStyle = ink; ctx.lineWidth = elw; ctx.lineCap = 'round';
+  const type = e.type || 'dot';
+  for (let k = -1; k <= 1; k += 2) {
+    const x = baseX + k * sp + lookX, y = ey + lookY;
+    ctx.beginPath();
+    if (type === 'blink' || type === 'focus') { ctx.moveTo(x - er * 1.3, y); ctx.lineTo(x + er * 1.3, y); ctx.stroke(); }
+    else if (type === 'hurt') { // > <
+      const d = -k * facing;
+      ctx.moveTo(x - er * 1.2 * d, y - er * 1.2); ctx.lineTo(x + er * 1.2 * d, y); ctx.lineTo(x - er * 1.2 * d, y + er * 1.2); ctx.stroke();
+    } else if (type === 'dead') {
+      ctx.moveTo(x - er * 1.3, y - er * 1.3); ctx.lineTo(x + er * 1.3, y + er * 1.3); ctx.moveTo(x + er * 1.3, y - er * 1.3); ctx.lineTo(x - er * 1.3, y + er * 1.3); ctx.stroke();
+    } else if (type === 'happy') {
+      ctx.arc(x, y + er * 0.6, er * 1.3, Math.PI * 1.1, Math.PI * 1.9); ctx.stroke();
+    } else if (type === 'big') {
+      ctx.arc(x, y, er * 1.7, 0, TAU); ctx.fill();
+    } else { ctx.arc(x, y, er, 0, TAU); ctx.fill(); }
+    if (e.brow) { // angry brows
+      const bx = x, by = y - er * 3.2;
+      ctx.beginPath();
+      const inner = k * facing < 0 ? 1 : -1; // inner side lower
+      ctx.moveTo(bx - er * 2 * k, by - er * (inner > 0 ? 0.1 : 1.0) * (e.brow));
+      ctx.lineTo(bx + er * 2 * k, by + er * (inner > 0 ? 1.0 : 0.1) * (e.brow));
+      ctx.lineWidth = elw * 0.92; ctx.stroke();
+    }
+  }
+  if (e.mouth) {
+    const mx = baseX + lookX, my = ey + er * 4;
+    ctx.beginPath(); ctx.lineWidth = elw * 0.92;
+    if (e.mouth === 'o') { ctx.ellipse(mx, my + 2, er * 1.2, er * 1.6, 0, 0, TAU); ctx.stroke(); }
+    else if (e.mouth === 'grin') { ctx.moveTo(mx - er * 2.5, my); ctx.quadraticCurveTo(mx, my + er * 2.5, mx + er * 2.5, my); ctx.stroke(); }
+    else if (e.mouth === 'teeth') { ctx.moveTo(mx - er * 3, my); ctx.lineTo(mx + er * 3, my); for (let i = -2; i <= 2; i++) { ctx.moveTo(mx + i * er * 1.2, my); ctx.lineTo(mx + i * er * 1.2 + er * 0.6, my + er * 1.4); } ctx.stroke(); }
+    else { ctx.moveTo(mx - er * 2, my + 1); ctx.lineTo(mx + er * 2, my); ctx.stroke(); }
+  }
+}
+
+/** big detached mitt hand with smear stretch along velocity */
+export function drawHand(ctx, x, y, r, o = {}) {
+  const vx = o.vx || 0, vy = o.vy || 0;
+  const sp = Math.hypot(vx, vy);
+  const blur = o.blur ?? 1;
+  const st = clamp((sp - 350) / 1800, 0, 1.5) * blur;
+  const ang = Math.atan2(vy, vx);
+  const lw = o.lw || 4;
+  const ink = o.flash ? PAPER : (o.ink || INK), fill = o.flash ? INK : (o.fill || PAPER);
+  const seed = o.seed || 0;
+  ctx.save();
+  ctx.translate(x, y);
+  // smear ghosts (hand-drawn style multi-image) for very fast motion
+  if (st > 0.35 && blur > 0) {
+    const n = 3;
+    for (let i = n; i >= 1; i--) {
+      const k = i / (n + 1);
+      const gx = -Math.cos(ang) * r * st * 1.9 * k, gy = -Math.sin(ang) * r * st * 1.9 * k;
+      ctx.globalAlpha = (o.alpha ?? 1) * (0.28 * (1 - k));
+      ctx.fillStyle = ink;
+      ctx.beginPath(); ctx.ellipse(gx, gy, r * (1 - k * 0.3), r * (1 - k * 0.3), 0, 0, TAU); ctx.fill();
+    }
+  }
+  ctx.globalAlpha = o.alpha ?? 1;
+  ctx.rotate(ang);
+  const along = r * (1 + st * 0.9), perp = r / (1 + st * 0.35);
+  ctx.translate(-r * st * 0.45, 0); // stretch trails behind the leading edge
+  const p = new Path2D();
+  const pts = [];
+  const N = 12;
+  for (let i = 0; i < N; i++) {
+    const a = (i / N) * TAU;
+    // leading edge slightly flatter for punch impact feel
+    let rx = along, ry = perp;
+    const cx = Math.cos(a) * rx + jit(seed + i * 2.3, 0.7), cy = Math.sin(a) * ry + jit(seed + i * 4.1, 0.7);
+    pts.push(cx, cy);
+  }
+  smoothClosed(p, pts);
+  ctx.lineWidth = lw * 2; ctx.strokeStyle = ink; ctx.stroke(p);
+  ctx.fillStyle = fill; ctx.fill(p);
+  if (o.glow) { ctx.fillStyle = o.glow; ctx.globalAlpha = (o.alpha ?? 1) * (o.glowA ?? 0.6); ctx.fill(p); ctx.globalAlpha = o.alpha ?? 1; }
+  ctx.rotate(-ang);
+  // knuckle line (fist detail), points toward facing
+  if (st < 0.8 && !o.open) {
+    const f = o.facing || 1;
+    ctx.strokeStyle = ink; ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.arc(f * r * 0.12, -r * 0.05, r * 0.55, f > 0 ? -1.0 : Math.PI - 0.55, f > 0 ? 0.55 : Math.PI + 1.0);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// ---------- hand-lettering ----------
+export function text(ctx, s, x, y, size, o = {}) {
+  ctx.save();
+  ctx.font = `${o.weight || ''} ${size}px ${o.font || FONT_H}`;
+  ctx.textAlign = o.align || 'center';
+  ctx.textBaseline = o.base || 'middle';
+  if (o.alpha !== undefined) ctx.globalAlpha *= o.alpha;
+  if (o.rot) { ctx.translate(x, y); ctx.rotate(o.rot); x = 0; y = 0; }
+  if (o.wobble) {
+    // per-letter boil
+    const chars = [...String(s)];
+    const widths = chars.map((c) => ctx.measureText(c).width);
+    const tw = widths.reduce((a, b) => a + b, 0) + (o.spacing || 0) * (chars.length - 1);
+    let cx = o.align === 'left' ? x : o.align === 'right' ? x - tw : x - tw / 2;
+    ctx.textAlign = 'left';
+    chars.forEach((c, i) => {
+      ctx.save();
+      const wy = jit(i * 7.7 + (o.seed || 0), o.wobble * 1.2);
+      const wr = jit(i * 3.3 + 11 + (o.seed || 0), o.wobble * 0.035);
+      ctx.translate(cx + widths[i] / 2, y + wy); ctx.rotate(wr);
+      if (o.outline) { ctx.lineWidth = o.outline; ctx.strokeStyle = o.outlineColor || PAPER; ctx.lineJoin = 'round'; ctx.strokeText(c, -widths[i] / 2, 0); }
+      if (o.shadow) { ctx.fillStyle = o.shadow; ctx.fillText(c, -widths[i] / 2 + (o.shadowOff || 4), (o.shadowOff || 4)); }
+      ctx.fillStyle = o.color || INK; ctx.fillText(c, -widths[i] / 2, 0);
+      ctx.restore();
+      cx += widths[i] + (o.spacing || 0);
+    });
+  } else {
+    if (o.outline) { ctx.lineWidth = o.outline; ctx.strokeStyle = o.outlineColor || PAPER; ctx.lineJoin = 'round'; ctx.strokeText(s, x, y); }
+    if (o.shadow) { ctx.fillStyle = o.shadow; ctx.fillText(s, x + (o.shadowOff || 3), y + (o.shadowOff || 3)); }
+    ctx.fillStyle = o.color || INK; ctx.fillText(s, x, y);
+  }
+  ctx.restore();
+}
+export function measure(ctx, s, size, font = FONT_H) {
+  ctx.save(); ctx.font = `${size}px ${font}`; const w = ctx.measureText(s).width; ctx.restore(); return w;
+}
+
+// ---------- wobbly primitives ----------
+export function inkLine(ctx, x1, y1, x2, y2, o = {}) {
+  const seed = o.seed || 0, amp = o.amp ?? 1.2;
+  const len = Math.hypot(x2 - x1, y2 - y1);
+  const n = Math.max(1, Math.min(8, Math.floor(len / 60)));
+  const nx = -(y2 - y1) / (len || 1), ny = (x2 - x1) / (len || 1);
+  ctx.beginPath();
+  ctx.moveTo(x1 + jit(seed, amp), y1 + jit(seed + 1, amp));
+  for (let i = 1; i <= n; i++) {
+    const t = i / n;
+    const off = i < n ? jit(seed + i * 7, amp * 1.4) : 0;
+    ctx.lineTo(x1 + (x2 - x1) * t + nx * off + (i === n ? jit(seed + 99, amp) : 0), y1 + (y2 - y1) * t + ny * off + (i === n ? jit(seed + 98, amp) : 0));
+  }
+  ctx.lineWidth = o.lw || 3; ctx.strokeStyle = o.color || INK; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  if (o.dash) ctx.setLineDash(o.dash);
+  ctx.stroke();
+  if (o.dash) ctx.setLineDash([]);
+}
+export function inkRectPath(x, y, w, h, seed = 0, amp = 1.5, r = 6) {
+  const p = new Path2D();
+  const j = (k) => jit(seed + k, amp);
+  const x0 = x + j(1), y0 = y + j(2), x1 = x + w + j(3), y1 = y + j(4), x2 = x + w + j(5), y2 = y + h + j(6), x3 = x + j(7), y3 = y + h + j(8);
+  p.moveTo(x0 + r, y0);
+  p.quadraticCurveTo((x0 + x1) / 2, (y0 + y1) / 2 + j(9) * 0.6, x1 - r, y1);
+  p.quadraticCurveTo(x1, y1, x1, y1 + r);
+  p.quadraticCurveTo((x1 + x2) / 2 + j(10) * 0.6, (y1 + y2) / 2, x2, y2 - r);
+  p.quadraticCurveTo(x2, y2, x2 - r, y2);
+  p.quadraticCurveTo((x2 + x3) / 2, (y2 + y3) / 2 + j(11) * 0.6, x3 + r, y3);
+  p.quadraticCurveTo(x3, y3, x3, y3 - r);
+  p.quadraticCurveTo((x3 + x0) / 2 + j(12) * 0.6, (y3 + y0) / 2, x0, y0 + r);
+  p.quadraticCurveTo(x0, y0, x0 + r, y0);
+  p.closePath();
+  return p;
+}
+export function inkRect(ctx, x, y, w, h, o = {}) {
+  const p = inkRectPath(x, y, w, h, o.seed || 0, o.amp ?? 1.5, o.r ?? 8);
+  if (o.shadow) { ctx.save(); ctx.translate(o.shadow, o.shadow); ctx.fillStyle = INK; ctx.fill(p); ctx.restore(); }
+  if (o.fill) { ctx.fillStyle = o.fill; ctx.fill(p); }
+  if (o.pattern) { ctx.fillStyle = o.pattern; ctx.fill(p); }
+  if (o.lw !== 0) { ctx.lineWidth = o.lw || 3; ctx.strokeStyle = o.color || INK; ctx.lineJoin = 'round'; if (o.dash) ctx.setLineDash(o.dash); ctx.stroke(p); if (o.dash) ctx.setLineDash([]); }
+  return p;
+}
+export function inkCircle(ctx, x, y, r, o = {}) {
+  const pts = [], n = o.n || 14, seed = o.seed || 0, amp = o.amp ?? 1.2;
+  for (let i = 0; i < n; i++) { const a = (i / n) * TAU; pts.push(x + Math.cos(a) * r + jit(seed + i, amp), y + Math.sin(a) * r + jit(seed + i + 50, amp)); }
+  const p = new Path2D(); smoothClosed(p, pts);
+  if (o.shadow) { ctx.save(); ctx.translate(o.shadow, o.shadow); ctx.fillStyle = INK; ctx.fill(p); ctx.restore(); }
+  if (o.fill) { ctx.fillStyle = o.fill; ctx.fill(p); }
+  if (o.lw !== 0) { ctx.lineWidth = o.lw || 3; ctx.strokeStyle = o.color || INK; if (o.dash) ctx.setLineDash(o.dash); ctx.stroke(p); if (o.dash) ctx.setLineDash([]); }
+  return p;
+}
+export function star(ctx, x, y, r1, r2, n, rot = 0) {
+  ctx.beginPath();
+  for (let i = 0; i < n * 2; i++) {
+    const a = rot + (i / (n * 2)) * TAU, r = i % 2 ? r2 : r1;
+    if (i === 0) ctx.moveTo(x + Math.cos(a) * r, y + Math.sin(a) * r); else ctx.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r);
+  }
+  ctx.closePath();
+}
+// paper background with faint ruled lines
+export function paper(ctx, w, h, o = {}) {
+  ctx.fillStyle = o.color || PAPER; ctx.fillRect(0, 0, w, h);
+  if (o.lines !== false) {
+    ctx.strokeStyle = 'rgba(80,120,200,0.09)'; ctx.lineWidth = 1.5;
+    const off = (o.offY || 0) % 32;
+    ctx.beginPath();
+    for (let y = -off + 32; y < h; y += 32) { ctx.moveTo(0, y); ctx.lineTo(w, y); }
+    ctx.stroke();
+    if (o.margin !== false) { ctx.strokeStyle = 'rgba(255,80,80,0.14)'; ctx.beginPath(); const mx = (o.marginX ?? 90) - (o.offX || 0); ctx.moveTo(mx, 0); ctx.lineTo(mx, h); ctx.stroke(); }
+  }
+}
