@@ -46,6 +46,7 @@ export class GameScene {
     this.pause = null; this.clearStamp = 0; this.bossRef = [];
     this.tutorial = !save.tutorialDone && run.rooms === 0 && run.mode === 'story';
     this.introT = 0;
+    this.dbg = [];
     this.deathT = 0;
   }
   enter() { music(this.kind === 'boss' ? 'boss' : 'run'); }
@@ -130,6 +131,7 @@ export class GameScene {
     this.updateState(dt);
 
     const p = this.player;
+    this.dbg.length = 0;
     p.update(sdt);
     for (const e of this.enemies) e.update(sdt);
     this.enemies = this.enemies.filter((e) => !e.remove);
@@ -191,16 +193,18 @@ export class GameScene {
   }
 
   // ------------------------------------------------ hit resolution
+  // hit circles follow the hands you can actually see
   hitPoints(c, hit) {
     const ks = c.team === 'enemy' ? c.keyScale : 1;
-    const hs = c.team === 'player' ? c.st.handScale : 1;
-    const r = hit.r * ks * hs * (c.team === 'player' ? Math.sqrt(c.st.reach) : 1);
-    if (hit.hand === 'area') return [[c.x + hit.area[0] * c.facing * ks, c.cy + hit.area[1] * ks, r]];
-    if (hit.hand === 'both') return [[c.hands[0].x, c.hands[0].y, r], [c.hands[1].x, c.hands[1].y, r]];
-    const h = c.hands[hit.hand]; return [[h.x, h.y, r]];
+    if (hit.hand === 'area') return [[c.x + hit.area[0] * c.facing * ks, c.cy + hit.area[1] * ks, hit.r * ks]];
+    const extra = c.team === 'player' ? Math.sqrt(c.st.reach) : 1;
+    const hr = (h) => (h.r * 1.35 + (hit.type === 'heavy' ? 6 : 3)) * extra;
+    if (hit.hand === 'both') return [[c.hands[0].x, c.hands[0].y, hr(c.hands[0])], [c.hands[1].x, c.hands[1].y, hr(c.hands[1])]];
+    const h = c.hands[hit.hand]; return [[h.x, h.y, hr(h)]];
   }
   checkHit(c, hit, set, m) {
     const pts = this.hitPoints(c, hit);
+    if (this.settings.hitboxes) for (const q of pts) this.dbg.push([...q, c.team]);
     if (c.team === 'player') {
       for (const e of this.enemies) {
         if (!e.targetable || set.has(e.id)) continue;
@@ -417,12 +421,14 @@ export class GameScene {
     const hz = this.room.hazardAt(p);
     if (hz && p.inv <= 0 && !hz.hitCD.has(p.id) && p.state !== 'dead') {
       hz.hitCD.set(p.id, 0.8);
-      this.hurtPlayer(hz.type === 'tacks' ? 8 : 10, -p.facing * 200, -650);
+      const mid = (hz.x1 + hz.x2) / 2, away = p.x < mid ? -1 : 1;
+      const dist = away < 0 ? p.x - hz.x1 + p.w * 0.3 : hz.x2 - p.x + p.w * 0.3;
+      this.hurtPlayer(hz.type === 'tacks' ? 8 : 10, away * Math.max(300, dist * 3.2), -520);
     }
     for (const e of this.enemies) {
       if (e.dead || !e.targetable) continue;
       const h = this.room.hazardAt(e);
-      if (h && !h.hitCD.has(e.id)) { h.hitCD.set(e.id, 0.8); this.applyHitTo(e, { dmg: h.type === 'tacks' ? 12 : 10, dir: sign(e.vx) || 1, kb: [100, -650], kbMul: 1, stun: 0.6, hs: 0.04, launch: true, hx: e.x, hy: e.y - 10, src: null }); }
+      if (h && !h.hitCD.has(e.id)) { h.hitCD.set(e.id, 0.8); this.applyHitTo(e, { dmg: h.type === 'tacks' ? 12 : 10, dir: e.x < (h.x1 + h.x2) / 2 ? -1 : 1, kb: [100, -650], kbMul: 1, stun: 0.6, hs: 0.04, launch: true, hx: e.x, hy: e.y - 10, src: null }); }
       // thrown / launched enemies smash props
       if (Math.abs(e.vx) > 500) for (const pr of this.room.props) if (!pr.dead && Math.abs(pr.x - e.x) < pr.w / 2 + 20 && e.y > pr.y - pr.h - 10) this.hitProp(pr, 30, sign(e.vx));
       // fall-through safety
@@ -687,6 +693,7 @@ export class GameScene {
     this.fx.drawTrails(ctx);
     this.fx.drawParts(ctx);
     this.fx.drawPops(ctx);
+    if (this.settings.hitboxes) this.drawDebug(ctx);
     ctx.restore();
     // impact frame: invert + focus lines
     if (this.impactT > 0) {
@@ -721,6 +728,16 @@ export class GameScene {
       this.pause.draw(ctx);
       this.drawStickerList(ctx, 640, 600, true);
     }
+  }
+  drawDebug(ctx) {
+    ctx.save(); ctx.lineWidth = 2;
+    const box = (c, col) => { const b = c.hurtbox(); ctx.strokeStyle = col; ctx.strokeRect(b.x, b.y, b.w, b.h); };
+    box(this.player, BLUE);
+    for (const e of this.enemies) if (e.targetable) box(e, GREEN);
+    for (const [x, y, r, team] of this.dbg) { ctx.fillStyle = team === 'player' ? 'rgba(61,139,255,0.35)' : 'rgba(255,74,61,0.35)'; ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill(); }
+    ctx.strokeStyle = ACCENT;
+    for (const h of this.room.hazards) ctx.strokeRect(h.x1, this.room.floor - 22, h.x2 - h.x1, 22);
+    ctx.restore();
   }
   drawPickups(ctx) {
     for (const c of this.pickups) {

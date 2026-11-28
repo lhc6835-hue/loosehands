@@ -313,11 +313,11 @@ export class SettingsScene {
     const rows = [
       ['MASTER', 'master', 'slider'], ['SFX', 'sfx', 'slider'], ['MUSIC', 'music', 'slider'],
       ['SCREEN SHAKE', 'shake', 'slider'], ['HIT STOP', 'hitstop', 'slider'], ['MOTION BLUR', 'blur', 'slider'],
-      ['DAMAGE NUMBERS', 'numbers', 'bool'], ['LINE BOIL', 'boil', 'bool'], ['TOUCH CONTROLS', 'touch', 'cycle'], ['FULLSCREEN', 'fs', 'action'], ['RESET SAVE', 'reset', 'action'],
+      ['DAMAGE NUMBERS', 'numbers', 'bool'], ['LINE BOIL', 'boil', 'bool'], ['SHOW HITBOXES', 'hitboxes', 'bool'], ['TOUCH CONTROLS', 'touch', 'cycle'], ['FULLSCREEN', 'fs', 'action'], ['RESET SAVE', 'reset', 'action'],
     ];
     const items = [backButton(() => this.leave())];
     rows.forEach(([label, key, type], i) => {
-      items.push({ x: 300, y: 130 + i * 50, w: 680, h: 44, key, type, label, onClick: () => {
+      items.push({ x: 300, y: 124 + i * 46, w: 680, h: 42, key, type, label, onClick: () => {
         if (type === 'bool') { S[key] = !S[key]; }
         else if (type === 'cycle') { const o = ['auto', 'on', 'off']; S[key] = o[(o.indexOf(S[key]) + 1) % 3]; }
         else if (key === 'fs') { try { if (!document.fullscreenElement) document.documentElement.requestFullscreen(); else document.exitFullscreen(); } catch (e) { /* noop */ } }
@@ -591,7 +591,6 @@ export class ResultScene {
     paper(ctx, 1280, 720, { offY: this.t * 6 });
     const r = this.run;
     text(ctx, this.won ? 'YOU WIN!' : r.mode === 'endless' ? `WAVE ${r.wave}` : 'RUN OVER', 640, 90, 80, { font: FONT_T, wobble: 1.6, shadow: this.won ? GOLD : ACCENT, shadowOff: 5 });
-    if (!this.won && !r.mode !== 'endless') {}
     const rows = [
       ['STAGE', `${r.stage + 1}`], ['ROOMS', `${r.rooms}`], ['KOs', `${r.kills}`], ['BEST COMBO', `×${r.maxCombo}`], ['BEST RANK', 'DCBAS'[r.bestRank]], ['TIME', fmtTime(r.time)],
     ];

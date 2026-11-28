@@ -14,7 +14,7 @@ function defaults() {
     daily: { seed: 0, best: 0, done: false },
     settings: {
       master: 0.8, sfx: 0.9, music: 0.45,
-      shake: 1, hitstop: 1, blur: 1, numbers: true, touch: 'auto', boil: true,
+      shake: 1, hitstop: 1, blur: 1, numbers: true, touch: 'auto', boil: true, hitboxes: false,
     },
     tutorialDone: false,
   };

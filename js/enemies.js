@@ -186,10 +186,11 @@ export class Enemy extends Character {
     if (!p || p.state === 'dead') { this.vx = approach(this.vx, 0, 1000 * dt); return; }
     if (this.move) { if (this.onGround && !this.move.def.update) this.vx = approach(this.vx, 0, 1800 * dt); return; }
     this.cool -= dt;
+    if (this.hopping) { if (this.onGround) this.hopping = false; else return; }
     const dx = p.x - this.x, adx = Math.abs(dx);
     this.facing = dx < 0 ? -1 : 1;
     let want = 0;
-    const range = T.range * (T.fly ? 1 : 1);
+    const range = T.range;
     if (T.keep) { // ranged: keep distance
       if (adx < T.keep - 60) want = -this.facing; else if (adx > T.keep + 120) want = this.facing;
     } else if (adx > range * 0.85) want = this.facing;
@@ -202,6 +203,14 @@ export class Enemy extends Character {
     // waiting enemies hover at a distance (beat-'em-up crowd rule)
     if (!this.token && adx < range * 1.6 && this.cool > 0 && !T.keep) { this.thinkT -= dt; if (this.thinkT <= 0) { this.thinkT = R.range(0.5, 1.2); this.strafe = R.range(-1, 1); } want = this.strafe * 0.6 - (adx < range * 0.9 ? this.facing * 0.7 : 0); }
     const sp = T.speed * this.spd;
+    if (!T.fly && this.onGround && Math.abs(want) > 0.2) {
+      const hz = g.room.hazardAhead(this.x, sign(want), this.w * 0.5 + 24);
+      if (hz) {
+        const across = (p.x - this.x) * sign(want) > 0 && Math.abs(p.x - this.x) > 60;
+        if (across) { this.vy = -820; this.onGround = false; this.hopping = true; this.vx = sign(want) * Math.max(260, (hz.x2 - hz.x1 + this.w) * 1.4); return; }
+        else want = 0;
+      }
+    }
     if (T.fly) {
       this.vx = approach(this.vx, clamp(want, -1, 1) * sp, 900 * dt);
       this.hoverY = g.room.floor - 220 + Math.sin(this.seed) * 40;

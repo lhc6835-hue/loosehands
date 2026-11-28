@@ -158,6 +158,7 @@ export class Character {
   // physics + collisions with the room
   physics(dt) {
     const room = this.game.room;
+    this.px = this.x; this.py = this.y;
     this.wasGround = this.onGround;
     if (!this.onGround || this.vy < 0) this.vy += GRAV * this.gravScale * dt;
     this.vy = Math.min(this.vy, 2200);

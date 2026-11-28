@@ -45,6 +45,14 @@ export class Room {
     for (const p of this.platforms) if (x >= p.x1 && x <= p.x2 && p.y >= y - 2 && p.y < g) g = p.y;
     return g;
   }
+  hazardAhead(x, dir, dist = 70) {
+    for (const h of this.hazards) {
+      if (h.type === 'stove' && h.state === 'off') continue;
+      const nx = x + dir * dist;
+      if ((dir > 0 && x < h.x1 && nx > h.x1 - 10) || (dir < 0 && x > h.x2 && nx < h.x2 + 10)) return h;
+    }
+    return null;
+  }
   onPlatform(c) { return this.platforms.some((p) => Math.abs(c.y - p.y) < 2 && c.x >= p.x1 - 6 && c.x <= p.x2 + 6); }
   update(dt, game) {
     for (const h of this.hazards) {
@@ -61,8 +69,9 @@ export class Room {
   }
   hazardAt(c) {
     for (const h of this.hazards) {
-      if (c.x < h.x1 || c.x > h.x2) continue;
-      if (c.y < this.floor - 14) continue;
+      const foot = c.w * 0.3; // feet, not just the center point
+      if (c.x + foot < h.x1 + 4 || c.x - foot > h.x2 - 4) continue;
+      if (c.y < this.floor - 10) continue;
       if (h.type === 'tacks' || (h.type === 'stove' && h.state === 'on')) return h;
     }
     return null;
