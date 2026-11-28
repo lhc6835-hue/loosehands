@@ -17,7 +17,7 @@ export const EMOVES = {
     events: [[0.56, (c) => { sfx('whoosh', 0.8); if (c.onGround) c.vx = c.facing * 260; }]],
   },
   pounce: {
-    dur: 1.05, tele: [0.05, 0.45],
+    dur: 1.05, tele: [0.05, 0.45], pose: 'open',
     keys: [erest(0), K(0.4, [20, 24], [-20, 24], -0.1, 0.32, 'outCubic'), K(0.48, [60, -20], [40, -26], 0.2, -0.25, 'outExpo'), K(0.85, [60, -10], [40, -14], 0.1, -0.1, 'linear'), erest(1)],
     hits: [{ t0: 0.46, t1: 0.86, hand: 'area', area: [10, 0], r: 30, dmg: 8, kb: [360, -260] }],
     events: [[0.45, (c) => { const p = c.game.player; const d = clamp(Math.abs(p.x - c.x), 120, 420); c.vx = c.facing * d * 1.6; c.vy = -640; c.onGround = false; sfx('jump'); }]],
@@ -56,7 +56,7 @@ export const EMOVES = {
     }]],
   },
   bash: {
-    dur: 1.0, tele: [0.05, 0.5],
+    dur: 1.0, tele: [0.05, 0.5], pose: 'open',
     keys: [K(0, [46, -4], [40, 10]), K(0.48, [20, -4], [14, 10], -0.2, 0.14, 'outCubic'), K(0.58, [100, -6], [94, 10], 0.26, -0.14, 'outExpo'), K(0.76, [94, -6], [88, 10], 0.16, -0.06, 'linear'), K(1, [46, -4], [40, 10], 0, 0)],
     hits: [{ t0: 0.54, t1: 0.7, hand: 'both', r: 32, dmg: 12, kb: [600, -260] }],
     trail: [[0, 0.5, 0.72], [1, 0.5, 0.72]],
@@ -108,7 +108,7 @@ export class Enemy extends Character {
     const T = ENEMY_TYPES[type];
     const lvl = o.lvl || 0;
     const hpMul = (1 + lvl * 0.22) * (o.elite ? 2.3 : 1) * (o.hpMul || 1);
-    super(game, { x, y, w: T.w * (o.elite ? 1.15 : 1), h: T.h * (o.elite ? 1.15 : 1), hp: Math.round(T.hp * hpMul), team: 'enemy', handR: (T.handR || 14) * (o.elite ? 1.15 : 1), shape: T.shape, pattern: T.pattern, mass: T.mass || 1, lw: o.elite ? 5.5 : 4, rest: T.rest });
+    super(game, { x, y, w: T.w * (o.elite ? 1.15 : 1), h: T.h * (o.elite ? 1.15 : 1), hp: Math.round(T.hp * hpMul), team: 'enemy', handR: (T.handR || 14) * 0.8 * (o.elite ? 1.15 : 1), shape: T.shape, pattern: T.pattern, mass: T.mass || 1, lw: o.elite ? 5.5 : 4, rest: T.rest });
     this.type = type; this.T = T; this.elite = !!o.elite; this.lvl = lvl;
     this.dmgMul = (1 + lvl * 0.14) * (o.elite ? 1.3 : 1) * (o.dmgMul || 1);
     this.spd = (1 + lvl * 0.05) * (o.elite ? 1.12 : 1) * (o.spdMul || 1);
@@ -120,6 +120,7 @@ export class Enemy extends Character {
     this.noLegs = !!T.fly;
     if (T.fly) { this.gravScale = 0; this.hoverY = y; }
     this.coins = Math.round(T.coins * (o.elite ? 3 : 1));
+    if (T.guard) for (const h of this.hands) h.pose = 'open';
     this.strafe = R.range(-1, 1); this.thinkT = 0;
     this.deadT = 0;
   }

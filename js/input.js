@@ -36,7 +36,7 @@ class Input {
     this.view = { scale: 1, ox: 0, oy: 0 };
     this.touchButtons = []; // filled by HUD: {action,x,y,r}
     this.touchEnabled = false;
-    this.activeTouches = new Map();
+    this.activeTouches = new Map(); this.stick = null;
     this.onFirstGesture = null;
   }
   attach(canvas) {
@@ -66,19 +66,34 @@ class Input {
     const onTouch = (e) => {
       e.preventDefault(); gesture();
       this.lastDevice = 'touch'; this.touchEnabled = true;
-      const seen = new Set();
-      for (const t of e.touches) {
+      const game = this.touchButtons.length > 0;
+      for (const t of e.changedTouches) {
         const p = toLocal(t.clientX, t.clientY);
-        seen.add(t.identifier);
-        const prev = this.activeTouches.get(t.identifier);
-        if (!prev) {
-          // new touch acts like a mouse click for UI
+        if (e.type === 'touchstart') {
+          // UI taps behave like mouse clicks
           this.mouse.x = p.x; this.mouse.y = p.y; this.mouse.pressed = true; this.mouse.down = true; this.anyPressed = true;
-          this.activeTouches.set(t.identifier, { x: p.x, y: p.y, sx: p.x, sy: p.y, stick: null });
-        } else { prev.x = p.x; prev.y = p.y; }
+          let role = 'ui', btn = null;
+          if (game) {
+            btn = this.buttonAt(p.x, p.y);
+            if (btn) role = 'btn';
+            else if (p.x < (window.innerWidth / 2 - this.view.ox) / this.view.scale && !this.stick) { role = 'stick'; this.stick = { id: t.identifier, ox: p.x, oy: p.y, x: p.x, y: p.y }; }
+            else role = 'tap'; // empty right side: tap = attack
+          }
+          this.activeTouches.set(t.identifier, { x: p.x, y: p.y, sx: p.x, sy: p.y, role });
+        } else if (e.type === 'touchmove') {
+          const a = this.activeTouches.get(t.identifier); if (!a) continue;
+          a.x = p.x; a.y = p.y;
+          if (this.stick && this.stick.id === t.identifier) {
+            const st = this.stick; st.x = p.x; st.y = p.y;
+            const dx = p.x - st.ox, dy = p.y - st.oy, d = Math.hypot(dx, dy), R = 80;
+            if (d > R) { st.ox = p.x - dx / d * R; st.oy = p.y - dy / d * R; } // origin follows the thumb
+          }
+        } else {
+          this.activeTouches.delete(t.identifier);
+          if (this.stick && this.stick.id === t.identifier) this.stick = null;
+        }
       }
-      for (const id of [...this.activeTouches.keys()]) if (!seen.has(id)) this.activeTouches.delete(id);
-      if (e.touches.length === 0) { this.mouse.down = false; this.mouse.released = true; }
+      if (e.touches.length === 0) { this.mouse.down = false; this.mouse.released = true; this.activeTouches.clear(); this.stick = null; }
       this.recompute();
     };
     canvas.addEventListener('touchstart', onTouch, { passive: false });
@@ -86,25 +101,21 @@ class Input {
     canvas.addEventListener('touchend', onTouch, { passive: false });
     canvas.addEventListener('touchcancel', onTouch, { passive: false });
   }
+  buttonAt(x, y) {
+    let best = null, bd = 1e9;
+    for (const b of this.touchButtons) { const d = Math.hypot(x - b.x, y - b.y); if (d < b.r * 1.3 && d < bd) { bd = d; best = b; } }
+    return best;
+  }
   recompute() {
-    // touch buttons
     const ts = {};
     if (this.touchEnabled && this.touchButtons.length) {
       for (const t of this.activeTouches.values()) {
-        for (const b of this.touchButtons) {
-          if (b.stick) {
-            const dx = t.x - b.x, dy = t.y - b.y;
-            if (Math.hypot(dx, dy) < b.r * 1.8 || (t.stick === b && true)) {
-              if (Math.hypot(t.sx - b.x, t.sy - b.y) < b.r * 1.8) {
-                t.stick = b;
-                if (dx < -b.r * 0.3) ts.left = true;
-                if (dx > b.r * 0.3) ts.right = true;
-                if (dy < -b.r * 0.45) ts.up = true;
-                if (dy > b.r * 0.45) ts.down = true;
-              }
-            }
-          } else if (Math.hypot(t.x - b.x, t.y - b.y) < b.r) ts[b.action] = true;
-        }
+        if (t.role === 'stick' && this.stick) {
+          const dx = this.stick.x - this.stick.ox, dy = this.stick.y - this.stick.oy;
+          if (dx < -16) ts.left = true; if (dx > 16) ts.right = true;
+          if (dy < -42) ts.up = true; if (dy > 42) ts.down = true;
+        } else if (t.role === 'btn') { const b = this.buttonAt(t.x, t.y); if (b) ts[b.action] = true; }
+        else if (t.role === 'tap') ts.light = true;
       }
     }
     this.touchState = ts;

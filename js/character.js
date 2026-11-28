@@ -1,5 +1,5 @@
 // ---------- shared blob-creature base: physics, floating hands, move playback, rendering ----------
-import { clamp, lerp, damp, approach, Ease, TAU, R } from './util.js';
+import { clamp, lerp, damp, approach, Ease, TAU, R, angLerp } from './util.js';
 import { drawBlob, drawHand, INK, PAPER, GREY, ACCENT, jit, hatch } from './draw.js';
 
 export const GRAV = 2700;
@@ -9,6 +9,7 @@ export class Hand {
     this.x = 0; this.y = 0; this.px = 0; this.py = 0; this.vx = 0; this.vy = 0; this.r = r;
     this.lx = 0; this.ly = 0; // local target
     this.anim = false; this.trail = null; this.glow = null; this.open = false;
+    this.ang = 0; this.vis = 1; this.want = true; this.linger = 0; this.pose = 'fist';
     this.k = 420; this.c = 26;
   }
 }
@@ -30,6 +31,20 @@ export function sampleKeys(keys, k) {
   const smooth = b[8] !== 'lin';
   const c = (j) => (smooth ? catmull(p0[j], a[j], b[j], p3[j], u) : lerp(a[j], b[j], u));
   return { fx: c(1), fy: c(2), bx: c(3), by: c(4), lean: lerp(a[5], b[5], u), sq: lerp(a[6], b[6], u) };
+}
+
+// which hands a move actually uses (others stay hidden for auto-hide characters)
+export function usedHands(def) {
+  if (def._used) return def._used;
+  let u = def.hands;
+  if (!u) {
+    const set = new Set();
+    for (const h of def.hits || []) { if (h.hand === 'both') { set.add(0); set.add(1); } else if (h.hand === 0 || h.hand === 1) set.add(h.hand); }
+    for (const t of def.trail || []) set.add(t[0]);
+    u = set.size ? [...set] : [0, 1];
+  }
+  def._used = u;
+  return u;
 }
 
 let UID = 1;
@@ -244,6 +259,18 @@ export class Character {
         h.x += h.vx * dt; h.y += h.vy * dt;
       }
       if (h.trail) h.trail.pts.push({ x: h.x, y: h.y, age: 0 });
+      // pointing angle: forward with vertical tilt, swinging toward velocity on fast strikes
+      const tilt = clamp((h.y - this.cy) / 70, -1, 1) * 0.55;
+      let ta = this.facing > 0 ? tilt : Math.PI - tilt;
+      const sp = Math.hypot(h.vx, h.vy);
+      if (sp > 650) ta = angLerp(ta, Math.atan2(h.vy, h.vx), clamp((sp - 650) / 900, 0, 0.85));
+      h.ang = angLerp(h.ang, ta, 1 - Math.exp(-28 * dt));
+      // visibility (pop in when used, linger, then shrink away)
+      if (this.autoHide) {
+        if (h.want) { h.linger = 0.22; h.vis = Math.min(1, h.vis + dt / 0.06); }
+        else if (h.linger > 0) h.linger -= dt;
+        else h.vis = Math.max(0, h.vis - dt / 0.12);
+      }
     }
   }
   restPose(i) {
@@ -279,7 +306,8 @@ export class Character {
   }
   handOpts(i, alpha) {
     const h = this.hands[i];
-    return { vx: h.vx, vy: h.vy, lw: this.lw, facing: this.facing, seed: this.seed + i * 40, flash: this.flash > 0, blur: this.game.settings.blur, glow: h.glow, open: h.open, fill: this.handFill || PAPER };
+    const pose = (this.move && this.move.def.pose) ? (typeof this.move.def.pose === 'string' ? this.move.def.pose : this.move.def.pose[i]) : h.pose;
+    return { vx: h.vx, vy: h.vy, lw: this.lw, facing: this.facing, ang: h.ang, pose, seed: this.seed + i * 40, flash: this.flash > 0, blur: this.game.settings.blur, glow: h.glow, fill: this.handFill || PAPER };
   }
   drawShadow(ctx, alpha) {
     const { x, y } = this.pose(alpha);
@@ -295,18 +323,20 @@ export class Character {
     const hx = (h) => lerp(h.px, h.x, alpha) + dx, hy = (h) => lerp(h.py, h.y, alpha);
     const F = this.hands[0], B = this.hands[1];
     const bFront = (B.x - this.x) * this.facing > this.w * 0.15 && this.move;
-    if (!bFront) drawHand(ctx, hx(B), hy(B), B.r * this.scale, this.handOpts(1, alpha));
+    const vs = (h) => (h.vis >= 1 ? 1 : Ease.outBack(h.vis));
+    const dh = (h, i) => { if (h.vis > 0.02) drawHand(ctx, hx(h), hy(h), h.r * this.scale * vs(h), this.handOpts(i, alpha)); };
+    if (!bFront) dh(B, 1);
     ctx.save(); ctx.translate(x, y);
     drawBlob(ctx, this.blobOpts());
     this.drawExtras && this.drawExtras(ctx);
     ctx.restore();
-    if (bFront) drawHand(ctx, hx(B), hy(B), B.r * this.scale, this.handOpts(1, alpha));
-    drawHand(ctx, hx(F), hy(F), F.r * this.scale, this.handOpts(0, alpha));
+    if (bFront) dh(B, 1);
+    dh(F, 0);
   }
   // flat silhouette for afterimages
   silhouette() {
     const o = this.blobOpts(); o.eyes = false; o.pattern = null;
-    return { x: this.x, y: this.y, o, hands: this.hands.map((h) => [h.x, h.y, h.r]) };
+    return { x: this.x, y: this.y, o, hands: this.hands.filter((h) => h.vis > 0.3).map((h) => [h.x, h.y, h.r * h.vis]) };
   }
   static drawSilhouette(ctx, s, k, color = INK) {
     ctx.globalAlpha = k * 0.32;

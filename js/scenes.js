@@ -5,7 +5,7 @@ import { save, writeSave, resetSave } from './save.js';
 import { clamp, lerp, damp, R, RNG, TAU, Ease, fmtTime } from './util.js';
 import { INK, PAPER, PAPER2, ACCENT, GOLD, GREEN, BLUE, GREY, text, inkRect, inkCircle, inkLine, star, drawBlob, drawHand, paper, FONT_T, FONT_H, jit, hatch, Boil } from './draw.js';
 import { Camera, FX } from './fx.js';
-import { Character } from './character.js';
+import { Character, usedHands } from './character.js';
 import { MOVES, WEAPONS, WEAPON_SLOTS, TECHNIQUES } from './weapons.js';
 import { ENEMY_TYPES } from './enemies.js';
 import './bosses.js';
@@ -45,7 +45,7 @@ class Showcase {
     this.cam.updateShake(dt);
     if (this.hs > 0) { this.hs -= dt; return; }
     muteSfx(true);
-    for (const c of this.chars) { if (c.brain) c.brain(dt); if (c.move) c.updateMove(dt); c.physics(dt); if (c.onGround) c.vx = c.vx * Math.pow(0.002, dt); if (c.home !== undefined) c.x = damp(c.x, c.home, c.move ? 1.6 : 3.5, dt); c.animate(dt); }
+    for (const c of this.chars) { if (c.brain) c.brain(dt); if (c.move) c.updateMove(dt); c.physics(dt); if (c.onGround) c.vx = c.vx * Math.pow(0.002, dt); if (c.home !== undefined) c.x = damp(c.x, c.home, c.move ? 1.6 : 3.5, dt); if (c.autoHide) { const u = c.move ? usedHands(c.move.def) : []; c.hands.forEach((h, i) => (h.want = u.includes(i))); } c.animate(dt); }
     muteSfx(false);
     this.fx.update(dt);
   }
@@ -61,7 +61,7 @@ class Showcase {
 }
 function heroIn(sc, x, wid = 'fists') {
   const h = new Character(sc, { x, y: 0, w: 76, h: 74, team: 'player', handR: WEAPONS[wid].handR, keyScale: 1, lw: 3.5 });
-  h.eyeX = 0.08; h.onGround = true; h.home = x; sc.chars.push(h); return h;
+  h.eyeX = 0.08; h.onGround = true; h.home = x; h.autoHide = true; for (const k of h.hands) { k.vis = 0; k.want = false; } sc.chars.push(h); return h;
 }
 function comboBrain(h, list, gap = 2.6) {
   let t = 1.2, i = -1;
@@ -352,8 +352,8 @@ export class SettingsScene {
 
 // =====================================================================
 const NODE_ICON = {
-  fight(ctx, s) { drawHand(ctx, 0, 0, s * 0.42, { facing: 1, lw: 3 }); },
-  elite(ctx, s) { drawHand(ctx, 0, 4, s * 0.38, { facing: 1, lw: 3, fill: ACCENT }); ctx.beginPath(); ctx.moveTo(-12, -14); ctx.lineTo(-14, -28); ctx.lineTo(-5, -20); ctx.lineTo(0, -32); ctx.lineTo(5, -20); ctx.lineTo(14, -28); ctx.lineTo(12, -14); ctx.closePath(); ctx.fillStyle = GOLD; ctx.fill(); ctx.lineWidth = 2.5; ctx.strokeStyle = INK; ctx.stroke(); },
+  fight(ctx, s) { drawHand(ctx, 0, 0, s * 0.36, { facing: 1, lw: 3, ang: -0.3 }); },
+  elite(ctx, s) { drawHand(ctx, 0, 4, s * 0.32, { facing: 1, lw: 3, fill: ACCENT, ang: -0.3 }); ctx.beginPath(); ctx.moveTo(-12, -14); ctx.lineTo(-14, -28); ctx.lineTo(-5, -20); ctx.lineTo(0, -32); ctx.lineTo(5, -20); ctx.lineTo(14, -28); ctx.lineTo(12, -14); ctx.closePath(); ctx.fillStyle = GOLD; ctx.fill(); ctx.lineWidth = 2.5; ctx.strokeStyle = INK; ctx.stroke(); },
   shop(ctx, s) { ctx.beginPath(); ctx.ellipse(0, 0, s * 0.38, s * 0.38, 0, 0, TAU); ctx.fillStyle = GOLD; ctx.fill(); ctx.lineWidth = 3; ctx.strokeStyle = INK; ctx.stroke(); text(ctx, '$', 0, 2, s * 0.5, { font: FONT_T }); },
   rest(ctx, s) { ctx.beginPath(); ctx.moveTo(0, s * 0.3); ctx.bezierCurveTo(-s * 0.6, -s * 0.1, -s * 0.25, -s * 0.5, 0, -s * 0.2); ctx.bezierCurveTo(s * 0.25, -s * 0.5, s * 0.6, -s * 0.1, 0, s * 0.3); ctx.fillStyle = GREEN; ctx.fill(); ctx.lineWidth = 3; ctx.strokeStyle = INK; ctx.stroke(); },
   treasure(ctx, s) { star(ctx, 0, 0, s * 0.42, s * 0.2, 5, -Math.PI / 2); ctx.fillStyle = BLUE; ctx.fill(); ctx.lineWidth = 3; ctx.strokeStyle = INK; ctx.stroke(); },
@@ -548,7 +548,7 @@ export class RestScene {
     const noRest = run.mods.noRest;
     this.menu = new Menu([
       card('REST', noRest ? 'no healing today' : `+${heal} HP`, (ctx) => NODE_ICON.rest(ctx, 140), 300, () => { if (!noRest) { this.run.hp = Math.min(st.maxHp, this.run.hp + heal); sfx('heal'); } this.app.afterReward(this.run); }),
-      card('TRAIN', '+8% damage', (ctx) => { drawHand(ctx, -20, 0, 34, { facing: 1, lw: 4 }); drawHand(ctx, 30, -10, 34, { facing: 1, lw: 4, vx: 1600, vy: -200 }); }, 680, () => { this.run.bonus.dmg += 0.08; sfx('buy'); this.app.afterReward(this.run); }),
+      card('TRAIN', '+8% damage', (ctx) => { drawHand(ctx, -24, 4, 30, { facing: 1, lw: 4, ang: -0.2 }); drawHand(ctx, 30, -10, 30, { facing: 1, lw: 4, vx: 1600, vy: -200, ang: -0.1 }); }, 680, () => { this.run.bonus.dmg += 0.08; sfx('buy'); this.app.afterReward(this.run); }),
     ], { cols: 2 });
   }
   enter() { music('calm'); }

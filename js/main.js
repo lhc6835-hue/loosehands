@@ -114,7 +114,22 @@ function frame(now) {
   ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip();
   app.render(clamp(acc / STEP, 0, 1));
   ctx.restore();
+  if (app.scene && app.scene.drawTouch && !app.trans && !app.scene.pause) app.scene.drawTouch(ctx);
+  else if (!(app.scene && app.scene.drawTouch)) input.touchButtons = [];
+  if (input.touchEnabled && window.innerHeight > window.innerWidth) drawRotateHint();
   requestAnimationFrame(frame);
+}
+
+function drawRotateHint() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = 'rgba(28,28,30,0.92)'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const cx = canvas.width / 2, cy = canvas.height / 2, s = Math.min(canvas.width, canvas.height) / 6;
+  ctx.save(); ctx.translate(cx, cy); ctx.rotate(-Math.PI / 2 * (0.5 + 0.5 * Math.sin(performance.now() / 400)));
+  ctx.strokeStyle = PAPER; ctx.lineWidth = s * 0.08; ctx.lineJoin = 'round';
+  ctx.strokeRect(-s * 0.5, -s * 0.9, s, s * 1.8);
+  ctx.restore();
+  ctx.fillStyle = PAPER; ctx.font = `${s * 0.35}px "Permanent Marker", cursive`; ctx.textAlign = 'center';
+  ctx.fillText('↻', cx, cy + s * 1.5);
 }
 
 async function boot() {
@@ -122,7 +137,14 @@ async function boot() {
   Boil.enabled = save.settings.boil;
   resize();
   input.attach(canvas);
-  input.onFirstGesture = () => { initAudio(); setVolumes(save.settings); };
+  let fsTried = false;
+  input.onFirstGesture = () => {
+    initAudio(); setVolumes(save.settings);
+    if (!fsTried && input.lastDevice === 'touch' && save.settings.touch !== 'off') {
+      fsTried = true;
+      try { const el = document.documentElement; const r = el.requestFullscreen ? el.requestFullscreen() : null; if (r && r.then) r.then(() => { try { screen.orientation.lock('landscape').catch(() => {}); } catch (e) { /* ignore */ } }).catch(() => {}); } catch (e) { /* ignore */ }
+    }
+  };
   try { await Promise.race([Promise.all([document.fonts.load('40px "Permanent Marker"'), document.fonts.load('20px "Patrick Hand"')]), new Promise((r) => setTimeout(r, 2500))]); } catch (e) { /* fonts optional */ }
   app.setScene(new TitleScene(app));
   canvas.focus();

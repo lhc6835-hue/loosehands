@@ -36,7 +36,7 @@ export const BMOVES = {
     }]],
   },
   clap: {
-    dur: 1.5, tele: [0, 0.55],
+    dur: 1.5, tele: [0, 0.55], pose: 'open',
     keys: [K(0), K(0.5, -0.1, -0.08, 'outCubic'), K(0.62, 0.1, 0.1, 'outExpo'), K(1)],
     hits: [{ t0: 0.57, t1: 0.66, hand: 'both', r: 48, dmg: 18, kb: [0, -700] }],
     update(c, m, dt, k) {
@@ -67,7 +67,7 @@ export const BMOVES = {
     events: [[0.45, () => sfx('whooshBig')]],
   },
   summon: {
-    dur: 1.2, tele: [0, 0.5],
+    dur: 1.2, tele: [0, 0.5], pose: 'open',
     keys: [K(0), K(0.5, -0.1, -0.2, 'outCubic'), K(0.6, 0, 0.2, 'outExpo'), K(1)],
     update(c, m, dt, k) { const [a, b] = restWorld(c, 0), [d, e] = restWorld(c, 1); const u = Math.sin(Math.min(1, k / 0.6) * Math.PI); flyHand(c, 0, a, b - 120 * u); flyHand(c, 1, d, e - 120 * u); },
     events: [[0.6, (c) => { const g = c.game; const n = c.phase >= 2 ? 3 : 2; for (let i = 0; i < n; i++) g.spawnEnemy(R.pick(c.T.minions), g.room.x1 + 120 + R.next() * (g.room.x2 - g.room.x1 - 240)); sfx('spawn'); g.cam.shake(0.2); }]],
@@ -96,7 +96,7 @@ export const BMOVES = {
     }]],
   },
   inkRain: {
-    dur: 1.6, tele: [0, 0.45],
+    dur: 1.6, tele: [0, 0.45], pose: 'open',
     keys: [K(0), K(0.4, -0.25, -0.2, 'outCubic'), K(0.5, 0, 0.2, 'outExpo'), K(1)],
     update(c, m, dt, k) { const [a, b] = restWorld(c, 0), [d, e] = restWorld(c, 1); const u = k < 0.45 ? ease.outCubic(k / 0.45) : 1 - ease.inOutCubic((k - 0.45) / 0.55); flyHand(c, 0, a, b - 160 * u); flyHand(c, 1, d, e - 160 * u); },
     events: [[0.48, (c) => {

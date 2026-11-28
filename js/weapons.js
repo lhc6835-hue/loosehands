@@ -131,7 +131,7 @@ export const MOVES = {
   },
   // ---------------- utility ----------------
   parry: {
-    dur: 0.36, parry: [0, 0.16],
+    dur: 0.36, parry: [0, 0.16], hands: [0, 1], pose: 'open',
     keys: [rest(0), K(0.12, [40, -8], [38, 8], -0.1, 0.08, 'outExpo'), K(0.5, [42, -8], [40, 8], -0.08, 0.06, 'linear'), rest(1)],
   },
   counter: {
@@ -142,13 +142,13 @@ export const MOVES = {
     events: [[0.08, (c) => sfx('whooshBig')], [0.08, lunge(380)]],
   },
   grab: {
-    dur: 0.38, grab: [0.14, 0.5],
+    dur: 0.38, grab: [0.14, 0.5], hands: [0], pose: 'open',
     keys: [rest(0), K(0.12, [24, 0], [-36, 4], -0.08, 0.06, 'outQuad'), K(0.32, [118, -4], [-30, 4], 0.2, -0.06, 'outExpo'), K(0.5, [114, -4], [-30, 4], 0.16, -0.03, 'linear'), rest(1)],
     events: [[0.1, (c) => sfx('grab')], [0.12, lunge(140)]],
     trail: [[0, 0.12, 0.45]], trailW: 18,
   },
   throw: {
-    dur: 0.36,
+    dur: 0.36, hands: [0, 1], pose: 'open',
     keys: [K(0, [10, -64], [-14, -64]), K(0.22, [-30, -70], [-50, -60], -0.24, 0.12, 'outQuad'), K(0.4, [100, -20], [90, -4], 0.3, -0.14, 'outExpo'), K(0.6, [92, -14], [84, 0], 0.2, -0.06, 'linear'), rest(1)],
     trail: [[0, 0.22, 0.5], [1, 0.22, 0.5]], trailW: 30,
   },
@@ -167,12 +167,12 @@ export const TECHNIQUES = {
 
 export const WEAPONS = {
   fists: {
-    id: 'fists', name: 'FISTS', cost: 0, handR: 16,
+    id: 'fists', name: 'FISTS', cost: 0, handR: 11, idleHands: [],
     stats: { dmg: 1, speed: 1, reach: 1 },
     moves: { light: ['jab1', 'jab2', 'hook', 'push'], air: ['air1', 'air2', 'hammer'], launcher: 'upper', heavy: 'smash', airHeavy: 'airSmash', dashAtk: 'rocket', slam: 'dive', parry: 'parry', grab: 'grab', counter: 'counter', flurry: 'flurry' },
     drawIcon(ctx, x, y, s) {
-      drawHand(ctx, x - s * 0.22, y + s * 0.05, s * 0.3, { facing: 1, lw: 3 });
-      drawHand(ctx, x + s * 0.24, y - s * 0.08, s * 0.3, { facing: 1, lw: 3 });
+      drawHand(ctx, x - s * 0.18, y + s * 0.1, s * 0.26, { facing: 1, lw: 3, ang: -0.2 });
+      drawHand(ctx, x + s * 0.2, y - s * 0.1, s * 0.26, { facing: 1, lw: 3, ang: -0.4 });
     },
   },
 };

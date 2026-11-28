@@ -195,53 +195,73 @@ export function drawFace(ctx, o, sx, sy, ink) {
   }
 }
 
-/** big detached mitt hand with smear stretch along velocity */
+// ---------- cartoon mitten hands (thumb + 3 stubby fingers) ----------
+const FIST = [-0.8, 0.35, -0.84, -0.22, -0.58, -0.6, 0.05, -0.68, 0.6, -0.62, 0.9, -0.36, 0.82, -0.13, 0.96, 0.06, 0.86, 0.25, 0.9, 0.44, 0.68, 0.64, 0.0, 0.7, -0.55, 0.6];
+const PALM = [-0.75, 0.5, -0.85, -0.05, -0.6, -0.55, 0.05, -0.62, 0.5, -0.45, 0.58, 0.3, 0.25, 0.62];
+function capsule(x1, y1, x2, y2, hw, out = []) {
+  const a = Math.atan2(y2 - y1, x2 - x1), n = 5;
+  for (let i = 0; i <= n; i++) { const t = a - Math.PI / 2 + (i / n) * Math.PI; out.push(x2 + Math.cos(t) * hw, y2 + Math.sin(t) * hw); }
+  for (let i = 0; i <= n; i++) { const t = a + Math.PI / 2 + (i / n) * Math.PI; out.push(x1 + Math.cos(t) * hw, y1 + Math.sin(t) * hw); }
+  return out;
+}
+function scalePts(arr, r, seed, amp) {
+  const o = new Array(arr.length);
+  for (let i = 0; i < arr.length; i++) o[i] = arr[i] * r + jit(seed + i * 1.7, amp);
+  return o;
+}
 export function drawHand(ctx, x, y, r, o = {}) {
   const vx = o.vx || 0, vy = o.vy || 0;
   const sp = Math.hypot(vx, vy);
   const blur = o.blur ?? 1;
-  const st = clamp((sp - 350) / 1800, 0, 1.5) * blur;
-  const ang = Math.atan2(vy, vx);
-  const lw = o.lw || 4;
+  const st = clamp((sp - 380) / 1700, 0, 1.4) * blur;
+  const vang = Math.atan2(vy, vx);
+  const lw = (o.lw || 4) * 0.72;
   const ink = o.flash ? PAPER : (o.ink || INK), fill = o.flash ? INK : (o.fill || PAPER);
-  const seed = o.seed || 0;
+  const seed = o.seed || 0, amp = 0.3;
+  const facing = o.facing || 1;
+  const ang = o.ang ?? (facing > 0 ? 0 : Math.PI);
+  const pose = o.pose || 'fist';
   ctx.save();
   ctx.translate(x, y);
-  // smear ghosts (hand-drawn style multi-image) for very fast motion
-  if (st > 0.35 && blur > 0) {
-    const n = 3;
-    for (let i = n; i >= 1; i--) {
-      const k = i / (n + 1);
-      const gx = -Math.cos(ang) * r * st * 1.9 * k, gy = -Math.sin(ang) * r * st * 1.9 * k;
-      ctx.globalAlpha = (o.alpha ?? 1) * (0.28 * (1 - k));
+  // hand-drawn smear ghosts for very fast motion
+  if (st > 0.3) {
+    for (let i = 3; i >= 1; i--) {
+      const k = i / 4;
+      ctx.globalAlpha = (o.alpha ?? 1) * 0.26 * (1 - k);
       ctx.fillStyle = ink;
-      ctx.beginPath(); ctx.ellipse(gx, gy, r * (1 - k * 0.3), r * (1 - k * 0.3), 0, 0, TAU); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(-Math.cos(vang) * r * st * 2.2 * k, -Math.sin(vang) * r * st * 2.2 * k, r * (1 - k * 0.3), r * 0.8 * (1 - k * 0.3), vang, 0, TAU); ctx.fill();
     }
   }
   ctx.globalAlpha = o.alpha ?? 1;
+  // smear stretch along velocity
+  if (st > 0.02) { ctx.rotate(vang); ctx.translate(-r * st * 0.5, 0); ctx.scale(1 + st * 0.85, 1 / (1 + st * 0.3)); ctx.rotate(-vang); }
   ctx.rotate(ang);
-  const along = r * (1 + st * 0.9), perp = r / (1 + st * 0.35);
-  ctx.translate(-r * st * 0.45, 0); // stretch trails behind the leading edge
-  const pts = [];
-  const N = 9;
-  for (let i = 0; i < N; i++) {
-    const a = (i / N) * TAU;
-    const rr = 1 + (hash2(seed, i) * 2 - 1) * 0.025;
-    pts.push(Math.cos(a) * along * rr + jit(seed + i * 2.3, 0.45), Math.sin(a) * perp * rr + jit(seed + i * 4.1, 0.45));
-  }
-  const d = catmullClosed(pts, 4);
-  const p = polyPath(d);
-  ctx.strokeStyle = ink; pressureStroke(ctx, d, lw * 2, seed + 3);
-  ctx.fillStyle = fill; ctx.fill(p);
-  if (o.glow) { ctx.fillStyle = o.glow; ctx.globalAlpha = (o.alpha ?? 1) * (o.glowA ?? 0.6); ctx.fill(p); ctx.globalAlpha = o.alpha ?? 1; }
-  ctx.rotate(-ang);
-  // knuckle line (fist detail), points toward facing
-  if (st < 0.8 && !o.open) {
-    const f = o.facing || 1;
-    ctx.strokeStyle = ink; ctx.lineWidth = 2.4;
+  if (Math.cos(ang) < 0) ctx.scale(1, -1); // keep thumb on top
+  ctx.strokeStyle = ink; ctx.fillStyle = fill;
+  const finish = (dList) => {
+    for (let i = 0; i < dList.length; i++) pressureStroke(ctx, dList[i], lw * 2, seed + i * 7);
+    ctx.fillStyle = fill;
+    for (const d of dList) ctx.fill(polyPath(d));
+    if (o.glow) { ctx.globalAlpha = (o.alpha ?? 1) * (o.glowA ?? 0.6); ctx.fillStyle = o.glow; for (const d of dList) ctx.fill(polyPath(d)); ctx.globalAlpha = o.alpha ?? 1; }
+  };
+  if (pose === 'open') {
+    const parts = [catmullClosed(scalePts(PALM, r, seed, amp), 4)];
+    for (let i = 0; i < 3; i++) { const yy = (-0.36 + i * 0.36) * r, spread = (i - 1) * 0.16 * r; parts.push(capsule(0.35 * r, yy, 1.12 * r, yy + spread, 0.17 * r)); }
+    parts.push(capsule(-0.15 * r, -0.45 * r, 0.2 * r, -1.0 * r, 0.18 * r));
+    finish(parts);
+  } else if (pose === 'point') {
+    const parts = [catmullClosed(scalePts(FIST, r * 0.92, seed, amp), 4), capsule(0.5 * r, -0.3 * r, 1.35 * r, -0.36 * r, 0.17 * r)];
+    finish(parts);
+  } else {
+    finish([catmullClosed(scalePts(FIST, r, seed, amp), 4)]);
+    // finger creases
+    ctx.lineWidth = lw * 0.8; ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.arc(f * r * 0.12, -r * 0.05, r * 0.55, f > 0 ? -1.0 : Math.PI - 0.55, f > 0 ? 0.55 : Math.PI + 1.0);
+    ctx.moveTo(0.8 * r, -0.12 * r); ctx.lineTo(0.6 * r, -0.1 * r);
+    ctx.moveTo(0.83 * r, 0.25 * r); ctx.lineTo(0.62 * r, 0.27 * r);
     ctx.stroke();
+    // thumb tucked across the front of the fist
+    finish([capsule(-0.25 * r, -0.36 * r, 0.42 * r, -0.3 * r, 0.21 * r)]);
   }
   ctx.restore();
 }

@@ -219,7 +219,7 @@ export class GameScene {
           for (const e of this.enemies) {
             if (!e.targetable || e.boss || e.T.mass > 2 || e.thrown) continue;
             const hb = e.hurtbox();
-            if (circleRect(h.x, h.y, h.r * 1.4 * (c.st.throwPow > 1 ? 1.3 : 1), hb.x, hb.y, hb.w, hb.h)) { c.grabbed(e); break; }
+            if (circleRect(h.x, h.y, 24 * (c.st.throwPow > 1 ? 1.3 : 1), hb.x, hb.y, hb.w, hb.h)) { c.grabbed(e); break; }
           }
         }
       }
@@ -636,7 +636,10 @@ export class GameScene {
     this.cam.shake(0.15 * s);
     sfx('pop');
   }
-  hitstop(t) { this.hitstopT = Math.max(this.hitstopT, t * this.settings.hitstop); }
+  hitstop(t) {
+    this.hitstopT = Math.max(this.hitstopT, t * this.settings.hitstop);
+    if (input.lastDevice === 'touch' && navigator.vibrate && t >= 0.05) { const now = performance.now(); if (!this.lastBuzz || now - this.lastBuzz > 60) { this.lastBuzz = now; try { navigator.vibrate(Math.min(45, Math.round(t * 260))); } catch (e) { /* unsupported */ } } }
+  }
   slowmo(dur, scale) { this.slowT = Math.max(this.slowT, dur); this.slowScale = Math.min(scale, this.slowT > 0 ? this.slowScale : 1); this.slowScale = scale; }
   impact(x, y, dur) { if (this.settings.shake <= 0.05) return; this.impactT = dur; this.impactX = x; this.impactY = y; }
 
@@ -838,7 +841,7 @@ export class GameScene {
       ctx.restore();
     }
     // tutorial key hints
-    if (this.tutorial && this.state !== 'clear') {
+    if (this.tutorial && this.state !== 'clear' && !input.touchEnabled) {
       const items = [['A D', ''], ['SPACE', ''], ['J', ''], ['K', ''], ['L', ''], ['I', ''], ['U', '']];
       const labels = ['move', 'jump', 'punch', 'heavy', 'dash', 'parry', 'grab'];
       let x = 640 - 330;
@@ -846,34 +849,55 @@ export class GameScene {
       items.forEach(([k], i) => { const w = keycap(ctx, k, x, 92); text(ctx, labels[i], x, 122, 18, { color: '#6d6c66' }); x += Math.max(w, 60) + 34; });
       ctx.restore();
     }
-    // touch controls
-    this.drawTouch(ctx);
   }
   drawTouch(ctx) {
     const on = (this.settings.touch === 'on') || (this.settings.touch === 'auto' && input.touchEnabled);
     if (!on) { input.touchButtons = []; return; }
+    // anchor to the real screen edges (uses the letterbox area on wide phones)
+    const v = input.view, L = -v.ox / v.scale, Rr = (window.innerWidth - v.ox) / v.scale, Bt = (window.innerHeight - v.oy) / v.scale;
+    const A = (x, y) => ({ x: Rr - (1280 - x), y: Bt - (720 - y) });
     const B = [
-      { stick: true, x: 150, y: 590, r: 80 },
-      { action: 'light', x: 1110, y: 600, r: 52, l: 'J' },
-      { action: 'jump', x: 1215, y: 520, r: 46, l: '⤒' },
-      { action: 'heavy', x: 1000, y: 640, r: 44, l: 'K' },
-      { action: 'dash', x: 1205, y: 650, r: 40, l: '»' },
-      { action: 'parry', x: 1010, y: 530, r: 38, l: 'I' },
-      { action: 'grab', x: 1110, y: 470, r: 36, l: 'U' },
-      { action: 'pause', x: 1240, y: 40, r: 26, l: 'II' },
+      { action: 'light', x: 1140, y: 598, r: 70, icon: 'fist' },
+      { action: 'jump', x: 992, y: 642, r: 54, icon: 'jump' },
+      { action: 'dash', x: 1210, y: 452, r: 50, icon: 'dash' },
+      { action: 'heavy', x: 1036, y: 500, r: 50, icon: 'heavy' },
+      { action: 'parry', x: 1106, y: 398, r: 42, icon: 'parry' },
+      { action: 'grab', x: 958, y: 392, r: 40, icon: 'grab' },
+      { action: 'pause', x: 1236, y: 44, r: 30, icon: 'pause' },
     ];
+    for (const b of B) { const q = b.action === 'pause' ? { x: Rr - 44, y: 44 - v.oy / v.scale } : A(b.x, b.y); b.x = q.x; b.y = q.y; }
+    const hintX = L + 190, hintY = Bt - 160;
     input.touchButtons = B;
-    ctx.save(); ctx.globalAlpha = 0.5;
-    for (const b of B) {
-      if (b.stick) {
-        inkCircle(ctx, b.x, b.y, b.r, { fill: PAPER, lw: 3, seed: 1 });
-        const ax = input.axisX(), ay = (input.down('down') ? 1 : 0) - (input.down('up') ? 1 : 0);
-        inkCircle(ctx, b.x + ax * 40, b.y + ay * 40, 30, { fill: INK, lw: 3, seed: 2 });
-      } else {
-        inkCircle(ctx, b.x, b.y, b.r, { fill: input.down(b.action) ? INK : PAPER, lw: 3, seed: b.x });
-        text(ctx, b.l, b.x, b.y + 2, b.r * 0.8, { font: FONT_T, color: input.down(b.action) ? PAPER : INK });
-      }
+    ctx.save();
+    // floating stick
+    const st = input.stick;
+    if (st) {
+      ctx.globalAlpha = 0.55; inkCircle(ctx, st.ox, st.oy, 80, { fill: PAPER, lw: 3, seed: 1 });
+      const dx = st.x - st.ox, dy = st.y - st.oy, d = Math.hypot(dx, dy) || 1, k = Math.min(1, 80 / d);
+      ctx.globalAlpha = 0.85; inkCircle(ctx, st.ox + dx * k, st.oy + dy * k, 34, { fill: INK, lw: 3, seed: 2 });
+    } else {
+      ctx.globalAlpha = 0.22; inkCircle(ctx, hintX, hintY, 80, { fill: PAPER, lw: 3, seed: 1, dash: [10, 10] }); inkCircle(ctx, hintX, hintY, 30, { fill: PAPER, lw: 3, seed: 2 });
     }
+    for (const b of B) {
+      const dn = input.down(b.action);
+      const sc = dn ? 0.9 : 1;
+      ctx.globalAlpha = dn ? 0.9 : 0.6;
+      ctx.save(); ctx.translate(b.x, b.y); ctx.scale(sc, sc);
+      inkCircle(ctx, 0, 0, b.r, { fill: dn ? INK : PAPER, lw: 3.5, seed: b.x, shadow: dn ? 0 : 4 });
+      const col = dn ? PAPER : INK, r = b.r;
+      ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 5; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      if (b.icon === 'fist') drawHand(ctx, 0, 0, r * 0.38, { facing: 1, lw: 3.5, ang: -0.25, fill: dn ? INK : PAPER, ink: col });
+      else if (b.icon === 'heavy') { star(ctx, 0, 0, r * 0.62, r * 0.36, 8, 0.2); ctx.lineWidth = 3; ctx.stroke(); drawHand(ctx, 0, 0, r * 0.3, { facing: 1, lw: 3, ang: -0.25, fill: dn ? INK : PAPER, ink: col }); }
+      else if (b.icon === 'grab') drawHand(ctx, 0, 0, r * 0.34, { facing: 1, lw: 3, pose: 'open', ang: -0.3, fill: dn ? INK : PAPER, ink: col });
+      else if (b.icon === 'jump') { ctx.beginPath(); ctx.moveTo(-r * 0.38, r * 0.05); ctx.lineTo(0, -r * 0.35); ctx.lineTo(r * 0.38, r * 0.05); ctx.moveTo(0, -r * 0.3); ctx.lineTo(0, r * 0.38); ctx.stroke(); }
+      else if (b.icon === 'dash') { ctx.beginPath(); for (const o of [-0.22, 0.18]) { ctx.moveTo(r * (o - 0.15), -r * 0.32); ctx.lineTo(r * (o + 0.15), 0); ctx.lineTo(r * (o - 0.15), r * 0.32); } ctx.stroke(); }
+      else if (b.icon === 'parry') { ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(0, -r * 0.45); ctx.quadraticCurveTo(r * 0.45, -r * 0.45, r * 0.42, -r * 0.05); ctx.quadraticCurveTo(r * 0.35, r * 0.32, 0, r * 0.48); ctx.quadraticCurveTo(-r * 0.35, r * 0.32, -r * 0.42, -r * 0.05); ctx.quadraticCurveTo(-r * 0.45, -r * 0.45, 0, -r * 0.45); ctx.stroke(); }
+      else if (b.icon === 'pause') { ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(-6, -9); ctx.lineTo(-6, 9); ctx.moveTo(6, -9); ctx.lineTo(6, 9); ctx.stroke(); }
+      ctx.restore();
+    }
+    // dash charges shown on the dash button
+    const db = B[2], p = this.player;
+    for (let i = 0; i < p.st.dashes; i++) { ctx.globalAlpha = 0.8; inkCircle(ctx, db.x - 12 * (p.st.dashes - 1) + i * 24, db.y + db.r + 14, 6, { fill: i < p.dashCharges ? BLUE : PAPER, lw: 2, seed: i }); }
     ctx.restore();
   }
 }

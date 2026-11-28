@@ -1,5 +1,5 @@
 // ---------- the player blob ----------
-import { Character } from './character.js';
+import { Character, usedHands } from './character.js';
 import { input } from './input.js';
 import { sfx } from './audio.js';
 import { MOVES, WEAPONS } from './weapons.js';
@@ -26,10 +26,24 @@ export class Player extends Character {
     this.stepDust = 0;
     this.hitCounter = 0;
     this.lungeMul = 1;
+    this.autoHide = true;
+    for (const h of this.hands) { h.vis = 0; h.want = false; }
+  }
+  currentHands() {
+    if (this.state === 'dead' || this.state === 'hurt' || this.state === 'dash') return [];
+    if (this.state === 'charge' || this.held) return [0, 1];
+    if (this.move) return usedHands(this.move.def);
+    return this.weapon.idleHands || [];
   }
   mv(name) { return MOVES[this.weapon.moves[name] || name]; }
   startAttack(name, opts = {}) {
     const def = MOVES[name];
+    // touch aim-assist: with no direction held, turn toward the nearest enemy
+    if (input.lastDevice === 'touch' && !input.axisX() && this.game.enemies) {
+      let best = null, bd = 340;
+      for (const e of this.game.enemies) { if (!e.targetable) continue; const d = Math.abs(e.x - this.x); if (d < bd && Math.abs(e.y - this.y) < 200) { bd = d; best = e; } }
+      if (best) this.facing = best.x < this.x ? -1 : 1;
+    }
     opts.speed = (opts.speed || 1) * this.st.atkSpeed;
     opts.reach = this.st.reach;
     const m = this.startMove(def, opts);
@@ -73,6 +87,8 @@ export class Player extends Character {
     }
     this.physics(dt);
     if (this.move && this.move.def.air && this.onGround && !this.move.def.hold) this.endMove();
+    const used = this.currentHands();
+    this.hands.forEach((h, i) => { h.want = used.includes(i); h.pose = this.held ? 'open' : 'fist'; if (this.state === 'hurt' || this.state === 'dash') h.linger = 0; });
     this.animate(dt);
     this.eyes.type = this.state === 'charge' || (this.move && this.moveK() < 0.5 && this.move.def.hits) ? 'focus' : 'dot';
     if (this.state === 'charge' && this.chargeLvl >= 2) this.eyes.type = 'big';
