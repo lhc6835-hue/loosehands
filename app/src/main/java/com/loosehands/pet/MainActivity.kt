@@ -39,6 +39,11 @@ class MainActivity : Activity() {
     private lateinit var sizeGroup: RadioGroup
     private lateinit var startButton: Button
     private lateinit var preview: PreviewPetView
+    private lateinit var ballSwitch: android.widget.Switch
+    private lateinit var menuSwitch: android.widget.Switch
+    private lateinit var cinemaSwitch: android.widget.Switch
+    /** 화면을 다시 맞추는 중엔 스위치 리스너가 반응하지 않게 */
+    private var syncing = false
     private lateinit var petsBox: LinearLayout
     private lateinit var addButton: Button
     private val modelIds = ArrayList<Int>()
@@ -109,12 +114,13 @@ class MainActivity : Activity() {
         // 4. 장난감
         val c5 = card(col, "4. 장난감")
         c5.addView(text("공을 잡아서 휙 던지면 펫들이 우르르 쫓아가서 차거나 머리에 이고 가져와요. 톡 누르면 통 튀어요. 알림의 '공 던지기'나 \"공놀이 하자\"라고 말해도 돼요.", 13f, soft))
-        val ballSwitch = android.widget.Switch(this).apply {
+        ballSwitch = android.widget.Switch(this).apply {
             text = "화면에 공 꺼내두기"
             setTextColor(ink)
             isChecked = prefs.ballOut
             setPadding(0, px(8), 0, 0)
             setOnCheckedChangeListener { _, on ->
+                if (syncing) return@setOnCheckedChangeListener
                 prefs.ballOut = on
                 preview.setBallOut(on)
                 PetService.reload(this@MainActivity)
@@ -129,8 +135,38 @@ class MainActivity : Activity() {
             topMargin = px(8)
         })
 
-        // 5. 대화와 크기
-        val c4 = card(col, "5. 대화 모델과 크기")
+        // 5. 화면 메뉴와 영화관
+        val c6 = card(col, "5. 화면 메뉴와 영화관")
+        c6.addView(text("화면 가장자리의 작은 동그라미를 누르면 공 꺼내기, 영화관 모드 같은 걸 바로 할 수 있어요. 잡고 끌면 위치를 옮길 수 있어요.", 13f, soft))
+        menuSwitch = android.widget.Switch(this).apply {
+            text = "작은 메뉴 버튼 띄우기"
+            setTextColor(ink)
+            isChecked = prefs.menuButton
+            setPadding(0, px(8), 0, 0)
+            setOnCheckedChangeListener { _, on ->
+                if (syncing) return@setOnCheckedChangeListener
+                prefs.menuButton = on
+                PetService.reload(this@MainActivity)
+            }
+        }
+        c6.addView(menuSwitch, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        c6.addView(text("영화관 모드를 켜면 펫들이 바닥 가운데 나란히 앉아서 뒤돌아 화면을 같이 봐요. 영상 볼 때 좋아요. 그동안 펫은 살짝 투명해지고 터치가 통과돼서 영상 조작을 안 막아요.", 13f, soft).apply {
+            setPadding(0, px(12), 0, 0)
+        })
+        cinemaSwitch = android.widget.Switch(this).apply {
+            text = "영화관 모드"
+            setTextColor(ink)
+            isChecked = prefs.cinema
+            setPadding(0, px(8), 0, 0)
+            setOnCheckedChangeListener { _, on ->
+                if (syncing) return@setOnCheckedChangeListener
+                PetService.setCinema(this@MainActivity, on)
+            }
+        }
+        c6.addView(cinemaSwitch, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        // 6. 대화와 크기
+        val c4 = card(col, "6. 대화 모델과 크기")
         modelGroup = RadioGroup(this)
         for (m in Prefs.MODELS) {
             modelGroup.addView(RadioButton(this).apply {
@@ -193,6 +229,13 @@ class MainActivity : Activity() {
         permStatus.text = if (ok) "켜져 있어요. 준비 완료!" else "아직 꺼져 있어요. 이게 있어야 펫이 다른 앱 위에 나타나요."
         permButton.visibility = if (ok) View.GONE else View.VISIBLE
         startButton.text = if (PetService.isRunning) "펫 집어넣기" else "펫 꺼내기"
+        // 화면 메뉴에서 바꾼 것도 맞춰요
+        syncing = true
+        ballSwitch.isChecked = prefs.ballOut
+        menuSwitch.isChecked = prefs.menuButton
+        cinemaSwitch.isChecked = prefs.cinema
+        syncing = false
+        preview.setBallOut(prefs.ballOut)
     }
 
     private fun save() {

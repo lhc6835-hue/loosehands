@@ -159,6 +159,10 @@ object Sprites {
     val THREE_Q = compose(THREE_Q_BODY, FRONT_LEGS, 6f)
     val THREE_Q_HAMMER = compose(THREE_Q_ARM_UP_BODY, FRONT_LEGS, 6f, HAMMER_RAISED)
 
+    // ── 뒷모습(영화관에서 화면 볼 때): 정면 그림에서 눈만 빠져요 ──
+    val BACK_SIT = compose(FRONT_BODY.map { it.replace('E', 'O') }, FRONT_LEGS_SHORT, 6f)
+    val BACK_CHEER = compose(ARMS_UP_BODY.map { it.replace('E', 'O') }, FRONT_LEGS_SHORT, 6f)
+
     /** 걷기 4프레임: A → 섬 → B → 섬 */
     val SIDE_WALK = listOf(
         compose(SIDE_BODY, SIDE_LEGS_A, 5f, SIDE_ARM),

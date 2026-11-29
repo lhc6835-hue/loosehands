@@ -33,6 +33,7 @@ fun main() {
             world.setBattery(if (k % 3 == 1) 10 else 60, charging = k % 2 == 0, full = false)
             world.setClock(if (k % 4 == 3) 2 else 14, 0)
             world.screenOn(3600f)
+            world.setCinema(k % 3 == 2)
         }
         val dragging = t % 40f in 20f..23f
         val d = pets[1]

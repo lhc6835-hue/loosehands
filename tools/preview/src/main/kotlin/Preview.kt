@@ -25,6 +25,7 @@ fun main(args: Array<String>) {
     if (args.getOrNull(1) == "keyboard") return keyboardDemo(File(args[0]).apply { mkdirs() })
     if (args.getOrNull(1) == "ball") return ballDemo(File(args[0]).apply { mkdirs() })
     if (args.getOrNull(1) == "phone") return phoneDemo(File(args[0]).apply { mkdirs() })
+    if (args.getOrNull(1) == "cinema") return cinemaDemo(File(args[0]).apply { mkdirs() })
     showBounds = args.getOrNull(1) == "bounds"
     val out = File(args.getOrElse(0) { "preview-frames" }).apply { mkdirs() }
     val W = 540
@@ -158,6 +159,60 @@ private fun ballDemo(out: File) {
         t += dt
     }
     println("frames: $frame")
+}
+
+/** 영화관 모드: 다들 바닥 가운데 모여 앉아 화면 보기. 중간에 화면을 가로로 돌려요 */
+private fun cinemaDemo(out: File) {
+    val C = 960
+    val top = 40f
+    val world = PetWorld(Random(13))
+    world.unit = 11f
+    val names = listOf("클로드", "모모", "코코", "보리")
+    val pets = names.mapIndexed { i, n -> PetEngine(Random(70 + i)).apply { unit = 11f; name = n } }
+    val pals = listOf(PetPalette.ORIGINAL, 0xFF5AA9E6.toInt(), 0xFFE9C24A.toInt(), 0xFF8FCB6B.toInt()).map { PetPalette(it) }
+    pets.forEach { world.add(it) }
+    var w = 540f
+    var h = 960f
+    world.setScreen(w, top, h - 30f)
+    world.setClock(21, 0)
+    pets[1].command(listOf(PetCommand("move_to", x = 1f, y = 0.3f), PetCommand("roam")))
+    pets[2].command(listOf(PetCommand("move_to", x = 0.5f, y = 0f), PetCommand("roam")))
+    var label = "평소"
+    val dt = 1f / 30f
+    var t = 0f
+    var frame = 0
+    fun at(x: Float) = t >= x && t - dt < x
+    while (t < 52f) {
+        when {
+            at(4f) -> { label = "영화관 모드 켜기"; world.setCinema(true) }
+            at(22f) -> { label = "화면을 가로로 돌리면 자리를 다시 잡아요"; w = 960f; h = 540f; world.setScreen(w, top, h - 30f) }
+            at(34f) -> { label = "\"모모 좀 비켜줘\""; pets[1].command(listOf(PetCommand("move_by", dx = 0.3f, dy = 0f))) }
+            at(44f) -> { label = "영화관 모드 끄기"; world.setCinema(false) }
+        }
+        world.update(dt)
+        val img = BufferedImage(C, C, BufferedImage.TYPE_INT_RGB)
+        val g = img.createGraphics()
+        g.color = Color(0x2B2B30)
+        g.fillRect(0, 0, C, C)
+        g.color = if (world.cinema) Color(0x3A3F55) else Color(0xFAF8F6)
+        g.fillRect(0, 0, w.toInt(), h.toInt())
+        if (world.cinema) {
+            // 영상이 나오는 느낌
+            g.color = Color(0x6B7BB0)
+            g.fillRect((w * 0.1f).toInt(), (h * 0.2f).toInt(), (w * 0.8f).toInt(), (h * 0.45f).toInt())
+        }
+        for ((i, p) in pets.withIndex()) draw(g, p, pals[i])
+        g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+        g.color = if (world.cinema) Color(0xD8D4E8) else Color(0x8A6F62)
+        g.font = Font("SansSerif", Font.PLAIN, 18)
+        g.drawString(label, 16, 28)
+        g.dispose()
+        ImageIO.write(img, "png", File(out, "f_%04d.png".format(frame)))
+        frame++
+        t += dt
+    }
+    println("frames: $frame")
+    File(out, "describe.txt").writeText(pets.joinToString("\n") { it.name + ": " + it.describe() })
 }
 
 /** 폰 상태(배터리, 충전, 밤, 화면 켜기)에 따라 달라지는 모습 */

@@ -42,6 +42,8 @@ class PetService : Service() {
         const val ACTION_SAY = "com.loosehands.pet.SAY"
         const val ACTION_RELOAD = "com.loosehands.pet.RELOAD"
         const val ACTION_BALL = "com.loosehands.pet.BALL"
+        const val ACTION_CINEMA = "com.loosehands.pet.CINEMA"
+        const val EXTRA_ON = "on"
         const val EXTRA_TEXT = "text"
         const val EXTRA_PET = "pet"
         private const val CHANNEL = "pet"
@@ -64,6 +66,8 @@ class PetService : Service() {
         private const val FX_ALPHA = 0.75f
         /** 다른 앱에서 타이핑 중일 때 펫 투명도. 두 마리가 겹쳐도 터치가 통과되게 낮게 */
         private const val PASS_ALPHA = 0.5f
+        /** 영화관 모드 펫 투명도. 터치가 아래 영상 앱으로 통과하려면 0.8 이하여야 해요 */
+        private const val CINEMA_ALPHA = 0.8f
 
         @Volatile
         var isRunning = false
@@ -84,6 +88,12 @@ class PetService : Service() {
         /** 설정이 바뀌었을 때(펫 추가/삭제, 이름/색/크기) */
         fun reload(ctx: Context) {
             if (isRunning) ctx.startService(Intent(ctx, PetService::class.java).setAction(ACTION_RELOAD))
+        }
+
+        /** 영화관 모드 켜기/끄기. 펫이 안 나와 있으면 설정만 저장해 뒀다가 나올 때 적용해요 */
+        fun setCinema(ctx: Context, on: Boolean) {
+            if (isRunning) ctx.startService(Intent(ctx, PetService::class.java).setAction(ACTION_CINEMA).putExtra(EXTRA_ON, on))
+            else Prefs(ctx).cinema = on
         }
 
         /** 공 던지기(설정 화면/알림에서) */
@@ -178,6 +188,9 @@ class PetService : Service() {
     private fun petsVisible() = screenOn && keyguard?.isKeyguardLocked != true
     private val phone by lazy { PhoneWatcher(this, world) { petsVisible() } }
     private var frameScheduled = false
+    /** 창들에 마지막으로 적용한 영화관 모드 상태 */
+    private var appliedCinema = false
+    private var menu: MenuOverlay? = null
 
     private val frameCallback = Choreographer.FrameCallback { t -> onFrame(t) }
 
@@ -203,7 +216,9 @@ class PetService : Service() {
         syncPets()
         addEffects()
         addBallWindow()
-        syncBall()
+        world.setCinema(prefs.cinema)
+        applyCinema()
+        syncMenu()
         addImeProbe()
         registerReceiver(screenReceiver, IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
@@ -223,8 +238,9 @@ class PetService : Service() {
             ACTION_RELOAD -> reload()
             ACTION_BALL -> {
                 prefs.ballOut = true
-                world.throwBallIn()
+                if (!world.cinema) world.throwBallIn()
             }
+            ACTION_CINEMA -> world.setCinema(intent.getBooleanExtra(EXTRA_ON, !world.cinema))
             ACTION_SAY -> intent.getStringExtra(EXTRA_TEXT)?.let {
                 if (it.isNotBlank()) handleSay(intent.getStringExtra(EXTRA_PET), it.trim())
             }
@@ -246,6 +262,8 @@ class PetService : Service() {
         effects = null
         ballView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
         ballView = null
+        menu?.remove()
+        menu = null
         super.onDestroy()
     }
 
@@ -300,17 +318,25 @@ class PetService : Service() {
             this, 2, Intent(this, PetService::class.java).setAction(ACTION_BALL),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val title = if (specs.size == 1) "${specs[0].name.josa("이", "가")} 화면에서 놀고 있어요"
-        else "펫 ${specs.size}마리가 화면에서 놀고 있어요"
-        return Notification.Builder(this, CHANNEL)
+        val cinemaOn = appliedCinema
+        val cinemaIntent = PendingIntent.getService(
+            this, 3, Intent(this, PetService::class.java).setAction(ACTION_CINEMA).putExtra(EXTRA_ON, !cinemaOn),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val title = when {
+            cinemaOn -> "영화관 모드: 다 같이 화면 보는 중"
+            specs.size == 1 -> "${specs[0].name.josa("이", "가")} 화면에서 놀고 있어요"
+            else -> "펫 ${specs.size}마리가 화면에서 놀고 있어요"
+        }
+        val b = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_pet)
             .setContentTitle(title)
             .setContentText("눌러서 말 걸기")
             .setContentIntent(chatIntent)
-            .addAction(Notification.Action.Builder(null, "공 던지기", ballIntent).build())
-            .addAction(Notification.Action.Builder(null, "집어넣기", stopIntent).build())
-            .setOngoing(true)
-            .build()
+        if (!cinemaOn) b.addAction(Notification.Action.Builder(null, "공 던지기", ballIntent).build())
+        b.addAction(Notification.Action.Builder(null, if (cinemaOn) "영화관 끄기" else "영화관 모드", cinemaIntent).build())
+        b.addAction(Notification.Action.Builder(null, "집어넣기", stopIntent).build())
+        return b.setOngoing(true).build()
     }
 
     private fun startInForeground() {
@@ -348,6 +374,7 @@ class PetService : Service() {
         }
         syncPets()
         syncBall()
+        syncMenu()
         getSystemService(NotificationManager::class.java).notify(NOTI_ID, buildNotification())
     }
 
@@ -388,12 +415,7 @@ class PetService : Service() {
     @SuppressLint("ClickableViewAccessibility")
     private fun addSlotWindows(slot: Slot) {
         placePetWindow(slot, force = true)
-        for (p in listOf(slot.smallParams, slot.bigParams)) {
-            if (passThrough) {
-                p.flags = p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                p.alpha = PASS_ALPHA
-            }
-        }
+        for (p in listOf(slot.smallParams, slot.bigParams)) setTouchMode(p, pet = true)
         // 두 창이 같은 손동작 처리기를 같이 써요(누른 창이 바뀌어도 하나의 손동작으로 이어져요)
         val gesture = PetGesture(slot.engine, onPress = { slot.touching = it }) { openChat(slot.spec.id) }
         for (v in listOf(slot.small, slot.big)) {
@@ -438,6 +460,7 @@ class PetService : Service() {
         topF = top + 8 * dp
         floorNow = targetFloor()
         world.setScreen(screenW.toFloat(), topF, floorNow)
+        updateMenuBounds()
     }
 
     @SuppressLint("DiscouragedApi", "InternalInsetResource")
@@ -570,7 +593,8 @@ class PetService : Service() {
 
     /** 설정에 맞춰 공을 꺼내거나 치워요 */
     private fun syncBall() {
-        if (prefs.ballOut) {
+        // 영화관에선 공을 잠깐 치워둬요(끝나면 다시 꺼내요)
+        if (prefs.ballOut && !world.cinema) {
             if (world.ball == null) {
                 world.spawnBall(screenW * (0.3f + 0.4f * Math.random().toFloat()), floorNow - 3f * u)
             }
@@ -648,6 +672,7 @@ class PetService : Service() {
         }
         followKeyboard(dt)
         world.update(dt)
+        if (world.cinema != appliedCinema) applyCinema()
         // 효과(Z, 하트…)는 화면 전체 창이라 있을 때만, 초당 30번만 다시 그려요(마지막 한 번은 지우려고 더 그려요)
         var anyFx = false
         for (slot in slots.values) if (slot.engine.particles.isNotEmpty()) anyFx = true
@@ -750,11 +775,13 @@ class PetService : Service() {
             passThroughWait = 0f
             passThrough = typingElsewhere
             for (slot in slots.values) {
-                applyPassThrough(slot.smallParams, slot.small)
-                applyPassThrough(slot.bigParams, slot.big)
+                applyPassThrough(slot.smallParams, slot.small, pet = true)
+                applyPassThrough(slot.bigParams, slot.big, pet = true)
                 if (slot.bubbleAdded) applyPassThrough(slot.bubbleParams, slot.bubble)
             }
             ballView?.let { applyPassThrough(ballParams, it) }
+            // 타이핑 중엔 메뉴 버튼도 숨겨요(입력창을 가릴 수 있어서)
+            menu?.setHidden(passThrough)
             // 타이핑 중엔 효과 창을 숨겨요(투명한 창이 겹치면 터치가 막힐 수 있어서)
             effects?.let {
                 effectsParams.alpha = if (passThrough) 0f else FX_ALPHA
@@ -763,12 +790,91 @@ class PetService : Service() {
         }
     }
 
-    private fun applyPassThrough(p: WindowManager.LayoutParams, v: View) {
-        p.flags = if (passThrough) p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        else p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-        // 안드로이드 12부터는 0.8보다 진한 창은 터치를 통과시켜주지 않아서 살짝 투명하게 해요
-        p.alpha = if (passThrough) PASS_ALPHA else 1f
+    private fun applyPassThrough(p: WindowManager.LayoutParams, v: View, pet: Boolean = false) {
+        setTouchMode(p, pet)
         try { wm.updateViewLayout(v, p) } catch (_: Exception) {}
+    }
+
+    /**
+     * 터치를 아래 앱으로 통과시킬지. 다른 앱에서 타이핑 중이거나, (펫 창은) 영화관 모드일 때 통과시켜요.
+     * 안드로이드 12부터는 0.8보다 진한 창은 터치를 통과시켜주지 않아서 살짝 투명하게 해요
+     */
+    private fun setTouchMode(p: WindowManager.LayoutParams, pet: Boolean) {
+        val cinema = pet && appliedCinema
+        p.flags = if (passThrough || cinema) p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        else p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        p.alpha = when {
+            passThrough -> PASS_ALPHA
+            cinema -> CINEMA_ALPHA
+            else -> 1f
+        }
+    }
+
+    // ── 영화관 모드 ─────────────────────────────────────
+
+    /** 영화관 모드가 켜지거나 꺼졌을 때(메뉴, 알림, 설정, 말로 부탁 어디서든) 창들을 맞춰요 */
+    private fun applyCinema() {
+        appliedCinema = world.cinema
+        prefs.cinema = appliedCinema
+        syncBall()
+        for (slot in slots.values) {
+            applyPassThrough(slot.smallParams, slot.small, pet = true)
+            applyPassThrough(slot.bigParams, slot.big, pet = true)
+        }
+        menu?.setDim(appliedCinema)
+        getSystemService(NotificationManager::class.java).notify(NOTI_ID, buildNotification())
+    }
+
+    // ── 화면 메뉴 ───────────────────────────────────────
+
+    private fun syncMenu() {
+        if (!prefs.menuButton) {
+            menu?.remove()
+            return
+        }
+        val m = menu ?: MenuOverlay(this, wm, prefs) { menuItems() }.also { menu = it }
+        updateMenuBounds()
+        m.setDim(appliedCinema)
+        m.setHidden(passThrough)
+        m.show()
+    }
+
+    private fun updateMenuBounds() {
+        menu?.setBounds(screenW, statusTop + (8 * dp).toInt(), normalFloor.toInt())
+    }
+
+    private fun menuItems(): List<MenuOverlay.Item> {
+        val list = ArrayList<MenuOverlay.Item>()
+        if (world.cinema) {
+            list.add(MenuOverlay.Item("영화관 모드 끄기") { world.setCinema(false) })
+        } else {
+            list.add(MenuOverlay.Item("영화관 모드 켜기") { world.setCinema(true) })
+            if (world.ball == null) {
+                list.add(MenuOverlay.Item("공 꺼내기") {
+                    prefs.ballOut = true
+                    world.throwBallIn()
+                })
+            } else {
+                list.add(MenuOverlay.Item("공 던지기") { world.throwBallIn() })
+                list.add(MenuOverlay.Item("공 치우기") {
+                    prefs.ballOut = false
+                    syncBall()
+                })
+            }
+        }
+        slots.keys.firstOrNull()?.let { id -> list.add(MenuOverlay.Item("말 걸기") { openChat(id) }) }
+        list.add(MenuOverlay.Item("설정 열기") {
+            try {
+                startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (_: Exception) {
+            }
+        })
+        list.add(MenuOverlay.Item("메뉴 버튼 숨기기") {
+            prefs.menuButton = false
+            menu?.remove()
+        })
+        list.add(MenuOverlay.Item("펫 집어넣기", danger = true) { stopSelf() })
+        return list
     }
 
     // ── 말풍선 ──────────────────────────────────────────

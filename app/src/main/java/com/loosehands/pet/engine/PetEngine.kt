@@ -45,6 +45,13 @@ class PetEngine(private val rnd: Random = Random.Default) {
     internal var onBall: ((PetEngine) -> Unit)? = null
     internal var toyNote: (() -> String)? = null
     internal var phoneNote: (() -> String)? = null
+    internal var onCinema: ((Boolean) -> Unit)? = null
+
+    // ── 영화관 모드 ────────────────────────────────────
+    /** 영화관 자리(바닥 위 위치). null이면 영화관 모드가 아니에요 */
+    private var seat: Float? = null
+    val isWatching get() = current is Watch
+    val hasSeat get() = seat != null
 
     // ── 폰 상태(PetWorld가 배터리와 시간을 보고 정해줘요) ─────────
     /** 기운 없음: 0 쌩쌩, 1 배터리가 얼마 없어서 지침, 2 거의 꺼져가서 녹초 */
@@ -173,14 +180,14 @@ class PetEngine(private val rnd: Random = Random.Default) {
     val isPlayingBall get() = current is PlayBall
     /** 공놀이에 끼어들 수 있는 상태(혼자 놀거나 자고 있을 때) */
     fun canPlayBall(): Boolean {
-        if (dragging || thinking || free || queue.isNotEmpty() || !canMove() || tiredness >= 2) return false
+        if (dragging || thinking || free || queue.isNotEmpty() || !canMove() || tiredness >= 2 || seat != null) return false
         val c = current ?: return true
         return c.autonomous && c.interruptible && c !is SocialAct && c !is PlayBall
     }
     /** 혼자 놀고 있어서 친구랑 놀 수 있는 상태 */
     val isSocialAvailable: Boolean
         get() {
-            if (dragging || thinking || free || queue.isNotEmpty() || tiredness >= 2) return false
+            if (dragging || thinking || free || queue.isNotEmpty() || tiredness >= 2 || seat != null) return false
             val c = current ?: return true
             return c.autonomous && c.interruptible && c !is SocialAct && c !is Sleep && c !is PlayBall
         }
@@ -271,7 +278,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
         (current as? SocialAct)?.let { it.duet.aborted = true }
         sy.value = 0.82f
         sx.value = 1.14f
-        flashEyes(Eyes.HAPPY, 0.5f)
+        flashEyes(Eyes.CLOSED, 0.4f)
     }
 
     fun beginDrag(px: Float, py: Float) {
@@ -351,6 +358,33 @@ class PetEngine(private val rnd: Random = Random.Default) {
 
     // ── 폰 상태가 바뀌었을 때(PetWorld가 마리마다 조금씩 시간차를 두고 불러요) ──
 
+    /** 영화관 모드: 바닥의 이 x 위치(화면 px)에 앉아서 화면을 봐요 */
+    internal fun takeSeat(px: Float) {
+        val first = seat == null
+        seat = px - margin
+        if (!first) return
+        // "가만히 있어" 같은 예전 부탁은 잊고 자리로 가요
+        roaming = true
+        wanderLockUntil = 0f
+        val cur = current
+        if (dragging || cur == null || !cur.autonomous) return
+        if (cur is Sleep) {
+            queue.clear()
+            cur.wake()
+        } else if (cur.interruptible && cur !is SocialAct) {
+            queue.clear()
+            cur.end()
+            current = null
+        }
+    }
+
+    /** 영화 끝: 일어나서 기지개 */
+    internal fun leaveSeat() {
+        if (seat == null) return
+        seat = null
+        if (current is Watch && queue.isEmpty()) queue.add(Stretch(small = false).also { it.autonomous = true })
+    }
+
     /** 충전기를 꽂았어요: 번쩍! 기운이 나서 콩콩 */
     fun onPowerUp() = react(listOf(PowerUp(), Hop(count = 2, height = 7f, happy = true)))
 
@@ -416,6 +450,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
         val fy = (centerY - screenTop) / max(1f, floorY - screenTop)
         val where = if (free) "공중" else SURFACE_NAMES[surface]
         val mode = when {
+            current is Watch -> "영화관 모드라 친구들이랑 바닥에 앉아 화면을 보는 중"
             isSleeping -> "자는 중"
             isHidden -> "가장자리에 숨어 있는 중"
             !roaming -> "제자리에 머무는 중"
@@ -737,6 +772,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
     }
 
     private fun autonomous(): Activity {
+        seat?.let { return cinemaNext(it) }
         if (!lastAutoWasIdle) {
             lastAutoWasIdle = true
             return Idle(rnd.range(1.2f, 3.6f))
@@ -787,6 +823,17 @@ class PetEngine(private val rnd: Random = Random.Default) {
         }
     }
 
+    /** 영화관 모드: 자리로 가서 앉아요(부탁받고 비켜 있는 중이면 그 자리에서 봐요) */
+    private fun cinemaNext(st: Float): Activity {
+        if (free) return Idle(0.3f)
+        if (!canMove()) return if (surface == FLOOR) Watch() else Idle(rnd.range(2f, 4f))
+        // 벽이나 천장에 있으면 폴짝 떨어져서 내려와요
+        if (surface != FLOOR) return Drop()
+        val target = st.coerceIn(0f, len(FLOOR))
+        if (abs(s - target) > unit * 0.8f) return Walk(target, run = abs(s - target) > screenW * 0.4f)
+        return Watch()
+    }
+
     /** 테두리 아무 데나 골라서 가기. 바닥을 제일 좋아하고 천장은 가끔 가요. */
     private fun randomTravel(): Activity {
         val r = rnd.nextFloat()
@@ -831,6 +878,8 @@ class PetEngine(private val rnd: Random = Random.Default) {
             "play" -> listOf(Request { onPlay?.invoke(this, c.game, c.with) ?: shrug() })
             "gather" -> listOf(Request { onGather?.invoke(this) ?: shrug() })
             "ball" -> listOf(Request { onBall?.invoke(this) ?: shrug() })
+            "movie_on" -> listOf(Request { onCinema?.invoke(true) ?: shrug() })
+            "movie_off" -> listOf(Request { onCinema?.invoke(false) ?: shrug() })
             "stay" -> { roaming = false; emptyList() }
             "roam" -> { roaming = true; wanderLockUntil = 0f; emptyList() }
             else -> emptyList()
@@ -932,6 +981,22 @@ class PetEngine(private val rnd: Random = Random.Default) {
         val hx = (localX(0f, -unit * 9f) + other.localX(0f, -unit * 9f)) / 2f
         val hy = (localY(0f, -unit * 9f) + other.localY(0f, -unit * 9f)) / 2f
         particles.add(Particle(hx, hy, rotX(0f, -unit * 3f), rotY(0f, -unit * 3f), life, kind))
+    }
+
+    private var nextSweat = 0f
+
+    /** 땀 한 방울: 머리 옆에서 뒤쪽으로 톡 튀어서 떨어져요 */
+    private fun sweat() = emit(
+        -facing * unit * 3.6f, -unit * (pose.height - 1f),
+        -facing * unit * rnd.range(3f, 6f), -unit * rnd.range(2f, 4f),
+        0.7f, Particle.SWEAT, lg = 40f * unit,
+    )
+
+    /** 땀 삐질삐질(대충 interval초마다 한 방울) */
+    private fun dripSweat(interval: Float) {
+        if (time < nextSweat) return
+        sweat()
+        nextSweat = time + interval * rnd.range(0.7f, 1.3f)
     }
 
     private fun spawnDust() {
@@ -1267,7 +1332,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
             when (phase) {
                 0 -> {
                     pose = Sprites.FRONT_CROUCH
-                    eyes = if (happy || dance) Eyes.HAPPY else Eyes.OPEN
+                    eyes = if (dance) Eyes.CLOSED else Eyes.OPEN
                     shadow = 1f
                     if (pt >= (if (first) 0.14f else 0.07f)) launch()
                 }
@@ -1277,7 +1342,8 @@ class PetEngine(private val rnd: Random = Random.Default) {
                     lift = 4f * h * p * (1f - p)
                     pose = if (p < 0.62f) Sprites.ARMS_UP else Sprites.ARMS_MID
                     eyes = when {
-                        happy || dance -> Eyes.HAPPY
+                        dance -> Eyes.CLOSED
+                        happy -> Eyes.TALL
                         p < 0.3f -> Eyes.TALL
                         else -> Eyes.OPEN
                     }
@@ -1302,7 +1368,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
                 2 -> {
                     pose = if (pt < 0.1f) Sprites.FRONT_SPLAY else Sprites.FRONT
                     eyes = when {
-                        happy || dance -> Eyes.HAPPY
+                        dance -> Eyes.CLOSED
                         pt < 0.14f -> Eyes.TALL
                         else -> Eyes.OPEN
                     }
@@ -1507,6 +1573,107 @@ class PetEngine(private val rnd: Random = Random.Default) {
             bob = 0f
             // 화면 밖에 걸쳐 있으면 안쪽으로 한 발 나와요
             if (!free && (s < 0f || s > len(surface))) queue.addFirst(Walk(s.coerceIn(0f, len(surface)), run = false))
+        }
+    }
+
+    /**
+     * 영화관: 뒤돌아 앉아서 화면을 봐요. 가끔 깜짝 놀라거나, 옆을 슬쩍 보거나, 감동하거나, 꾸벅 졸아요.
+     * 영상 보는 데 방해 안 되게 대부분은 가만히 있어요.
+     */
+    inner class Watch : Activity() {
+        private var nextEvent = rnd.range(6f, 16f)
+        private var event = -1
+        private var et = 0f
+        private var lookDir = 1
+
+        override fun start() {
+            tiltPivot = 4f
+            shadow = 1f
+            lift = 0f
+            sx.value = 1.08f
+            sy.value = 0.9f
+        }
+
+        override fun step(dt: Float): Boolean {
+            val st = seat
+            if (surface != FLOOR || free) return true
+            // 영화가 끝났거나, 화면이 돌아가서 자리가 멀어졌으면 일어나요(자리는 다시 찾아가요)
+            if (st == null) return true
+            if (canMove() && abs(s - st.coerceIn(0f, len(FLOOR))) > unit * 3f) return true
+            bob = 0f
+            eyes = restEyes()
+            if (event < 0 && t >= nextEvent) {
+                val r = rnd.nextFloat()
+                val dozy = sleepy || tiredness > 0
+                event = when {
+                    dozy && r < 0.55f -> 3
+                    r < 0.3f -> 0
+                    r < 0.65f -> 1
+                    r < 0.85f -> 2
+                    else -> 3
+                }
+                et = 0f
+                when (event) {
+                    0 -> {
+                        // 깜짝!
+                        sy.value = 1.22f
+                        sx.value = 0.86f
+                        spawnBang()
+                    }
+                    1 -> {
+                        lookDir = if (rnd.nextBoolean()) 1 else -1
+                        turn(lookDir)
+                    }
+                    2 -> {
+                        // 감동
+                        sy.value = 1.08f
+                        spawnHeart()
+                    }
+                    3 -> spawnZ()
+                }
+            }
+            if (event >= 0) et += dt
+            when (event) {
+                0 -> {
+                    pose = if (et < 0.35f) Sprites.BACK_CHEER else Sprites.BACK_SIT
+                    tilt.target = if (et < 0.4f) sin(et * 45f) * 4f else 0f
+                    if (et > 0.9f) endEvent()
+                }
+                1 -> {
+                    // 옆 친구 쪽을 슬쩍(이때만 눈이 보여요)
+                    pose = if (et < 1.4f) Sprites.THREE_Q else Sprites.BACK_SIT
+                    eyes = Eyes.OPEN
+                    if (et > 1.6f) endEvent()
+                }
+                2 -> {
+                    pose = Sprites.BACK_SIT
+                    if (et > 1.2f) endEvent()
+                }
+                3 -> {
+                    // 꾸벅
+                    pose = Sprites.BACK_SIT
+                    val nod = sin(min(1f, et / 2.4f) * PI.toFloat())
+                    sy.target = 0.97f - 0.08f * nod
+                    tilt.target = 3f * nod * facing
+                    if (et > 2.6f) endEvent()
+                }
+                else -> {
+                    pose = Sprites.BACK_SIT
+                    sy.target = 0.97f + 0.012f * sin(t * 1.6f)
+                    sx.target = 1.01f - 0.008f * sin(t * 1.6f)
+                }
+            }
+            return false
+        }
+
+        private fun endEvent() {
+            event = -1
+            tilt.target = 0f
+            nextEvent = t + rnd.range(10f, 22f)
+        }
+
+        override fun end() {
+            tilt.target = 0f
         }
     }
 
@@ -1820,7 +1987,8 @@ class PetEngine(private val rnd: Random = Random.Default) {
                     val ballLow = ball.y > floorY - (pose.height + Ball.RADIUS + 1.5f) * unit
                     if (onFloor && ballLow && abs(ball.x - x) < 5f * unit) {
                         if (kicks >= maxKicks) {
-                            flashEyes(Eyes.HAPPY, 0.6f)
+                            flashEyes(Eyes.CLOSED, 0.6f)
+                            sweat()
                             return true
                         }
                         if (kicks >= 1 && rnd.nextFloat() < 0.35f) enter(3) else enter(2)
@@ -1837,7 +2005,9 @@ class PetEngine(private val rnd: Random = Random.Default) {
                         pose = Sprites.FRONT
                         bob = 0f
                     }
-                    eyes = Eyes.HAPPY
+                    eyes = restEyes()
+                    // 땀 삐질삐질 흘리며 쫓아가요
+                    if (abs(d) > unit * 0.6f) dripSweat(0.4f)
                 }
                 2 -> {
                     // 뻥!
@@ -1848,7 +2018,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
                         sy.value = 0.85f
                     }
                     pose = if (pt < 0.1f) Sprites.FRONT_CROUCH else Sprites.ARMS_UP
-                    eyes = Eyes.HAPPY
+                    eyes = if (pt < 0.12f) Eyes.TALL else Eyes.CLOSED
                     val p = (pt / 0.3f).coerceIn(0f, 1f)
                     lift = 2.5f * unit * sin(PI.toFloat() * p)
                     if (!kicked && pt >= 0.12f) {
@@ -1878,7 +2048,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
                         ball.vx = 0f
                         ball.vy = 0f
                         carryTo = len(FLOOR) * rnd.range(0.3f, 0.7f)
-                        flashEyes(Eyes.HAPPY, 0.5f)
+                        flashEyes(Eyes.TALL, 0.4f)
                         sy.value = 0.85f
                     }
                     val d = carryTo - s
@@ -1887,12 +2057,13 @@ class PetEngine(private val rnd: Random = Random.Default) {
                     } else {
                         enter(4)
                     }
-                    eyes = Eyes.HAPPY
+                    eyes = restEyes()
+                    dripSweat(0.55f)
                 }
                 4 -> {
                     // 영차 던져주기
                     pose = Sprites.ARMS_UP
-                    eyes = Eyes.HAPPY
+                    eyes = Eyes.CLOSED
                     bob = 0f
                     if (pt > 0.35f && ball.held === this@PetEngine) {
                         ball.held = null
@@ -1908,7 +2079,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
                 }
                 5 -> {
                     pose = Sprites.FRONT
-                    eyes = Eyes.HAPPY
+                    eyes = Eyes.CLOSED
                     val d = towardBall()
                     if (d != facing) turn(d)
                     if (pt > 1.0f) return true
@@ -1945,7 +2116,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
         private val height: Float,
         private val dur: Float,
         private val back: Boolean,
-        private val look: Eyes = Eyes.HAPPY,
+        private val look: Eyes = Eyes.TALL,
     ) : Activity() {
         private var s0 = 0f
         private var landed = -1f
@@ -2214,7 +2385,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
             if (role == 0 && c >= 0.6f && once(3)) emitNote()
             if (!runSub(dt)) {
                 pose = Sprites.THREE_Q
-                eyes = Eyes.HAPPY
+                eyes = Eyes.CLOSED
             }
             return c >= 1.5f && sub == null
         }
@@ -2226,7 +2397,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
             if (role == 0 && c >= 0.15f + 0.27f && once(3)) emitBetween(partner, Particle.STAR, 0.7f)
             if (!runSub(dt)) {
                 pose = Sprites.FRONT
-                eyes = if (c > 0.5f) Eyes.HAPPY else Eyes.OPEN
+                eyes = if (c > 0.5f) Eyes.CLOSED else Eyes.OPEN
             }
             return c >= 1.3f && sub == null
         }
@@ -2239,7 +2410,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
             if (role == 1 && c >= 0.2f && once(10)) emitNote()
             if (!runSub(dt)) {
                 pose = Sprites.FRONT
-                eyes = Eyes.HAPPY
+                eyes = Eyes.CLOSED
             }
             return c >= 4 * beat + 0.5f && sub == null
         }
@@ -2270,7 +2441,9 @@ class PetEngine(private val rnd: Random = Random.Default) {
                 else -> {
                     pose = Sprites.THREE_Q
                     bob = 0f
-                    eyes = Eyes.HAPPY
+                    eyes = Eyes.CLOSED
+                    // 일 끝나고 땀 한 방울
+                    if (once(9)) sweat()
                 }
             }
             return c >= 5.2f
@@ -2280,7 +2453,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
         private fun nuzzle(c: Float): Boolean {
             if (once(1)) facePartner()
             pose = Sprites.FRONT_CROUCH
-            eyes = Eyes.HAPPY
+            eyes = Eyes.CLOSED
             tiltPivot = 1.5f
             tilt.target = if (c < 2.4f) towardPartner() * (7f + 4f * sin(c * 5f + role * PI.toFloat())) else 0f
             sy.target = 0.93f
@@ -2312,13 +2485,15 @@ class PetEngine(private val rnd: Random = Random.Default) {
                         c > 10f -> { duet.flag = 2; duet.flagAt = c }
                         else -> {
                             mover.step(if (d > 0f) 1 else -1, 25f * unit, dt, true)
-                            eyes = Eyes.HAPPY
+                            eyes = Eyes.OPEN
+                            dripSweat(0.4f)
                             return false
                         }
                     }
                 } else {
                     mover.step(if (d > 0f) -1 else 1, 18f * unit, dt, true)
-                    eyes = if (abs(d) < unit * 20f) Eyes.TALL else Eyes.HAPPY
+                    eyes = if (abs(d) < unit * 20f) Eyes.TALL else Eyes.OPEN
+                    dripSweat(0.4f)
                     return false
                 }
             }
@@ -2341,7 +2516,8 @@ class PetEngine(private val rnd: Random = Random.Default) {
             if (!runSub(dt)) {
                 val tired = duet.flag == 2 && role == 0
                 pose = if (tired) Sprites.FRONT_CROUCH else Sprites.FRONT
-                eyes = if (tired) Eyes.BLINK else Eyes.HAPPY
+                eyes = if (tired) Eyes.BLINK else Eyes.CLOSED
+                if (tired) dripSweat(0.5f)
             }
             return k >= 1.8f && sub == null
         }
@@ -2374,7 +2550,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
                         facePartner()
                         bob = 0f
                     }
-                    eyes = Eyes.HAPPY
+                    eyes = Eyes.OPEN
                     return false
                 }
             }
@@ -2388,7 +2564,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
             if (k >= 0.15f + role * 0.25f && once(3)) sub = startSub(Hop(1, 5f, happy = true))
             if (!runSub(dt)) {
                 pose = Sprites.THREE_Q
-                eyes = Eyes.HAPPY
+                eyes = Eyes.CLOSED
             }
             return k >= 1.3f && sub == null
         }
@@ -2415,11 +2591,13 @@ class PetEngine(private val rnd: Random = Random.Default) {
                     if (facing != dir) turn(dir)
                     val cycle = carried / (unit * 1.15f)
                     pose = Sprites.SIDE_WALK[floor(cycle).toInt().mod(4)]
-                    eyes = Eyes.HAPPY
+                    eyes = Eyes.OPEN
+                    // 친구를 태우면 무거워서 땀이 나요
+                    dripSweat(0.6f)
                 } else {
                     bob = 0f
                     pose = Sprites.FRONT
-                    eyes = if (duet.flag >= 1) Eyes.HAPPY else Eyes.OPEN
+                    eyes = if (duet.flag >= 1) Eyes.CLOSED else Eyes.OPEN
                 }
                 if (duet.flag == 2 && once(3)) {
                     sy.value = 1.15f
@@ -2450,7 +2628,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
                     x = jumpX + (hx - jumpX) * p + upX() * arc
                     y = jumpY + (hy - jumpY) * p + upY() * arc
                     pose = if (p < 0.6f) Sprites.ARMS_UP else Sprites.ARMS_MID
-                    eyes = Eyes.HAPPY
+                    eyes = Eyes.TALL
                     shadow = 0f
                     if (p >= 1f) {
                         duet.flag = 1
@@ -2466,7 +2644,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
                     y = hy
                     facing = partner.facing
                     pose = Sprites.FRONT_CROUCH
-                    eyes = Eyes.HAPPY
+                    eyes = Eyes.CLOSED
                     tilt.target = partner.tilt.value
                     shadow = 0f
                     if (c >= 2.0f && once(3)) spawnHeart()
@@ -2489,7 +2667,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
                     x = jumpX + (tx - jumpX) * p + upX() * arc
                     y = jumpY + (ty - jumpY) * p + upY() * arc
                     pose = if (p < 0.6f) Sprites.ARMS_UP else Sprites.ARMS_MID
-                    eyes = Eyes.HAPPY
+                    eyes = Eyes.TALL
                     if (p >= 1f) {
                         surface = partner.surface
                         s = landS
@@ -2508,7 +2686,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
                     if (c >= duet.flagAt + 0.2f && once(5)) sub = startSub(Hop(1, 5f, happy = true))
                     if (!runSub(dt)) {
                         pose = Sprites.FRONT
-                        eyes = Eyes.HAPPY
+                        eyes = Eyes.CLOSED
                     }
                     return c >= duet.flagAt + 0.9f && sub == null
                 }
@@ -2538,7 +2716,9 @@ class PetEngine(private val rnd: Random = Random.Default) {
                 if (k >= 1.0f && once(4)) sub = startSub(Hop(1, 5f, happy = true))
                 if (!runSub(dt)) {
                     pose = Sprites.THREE_Q
-                    eyes = if (k < 1f) Eyes.TALL else Eyes.HAPPY
+                    eyes = if (k < 1f) Eyes.TALL else Eyes.OPEN
+                    // 놀란 뒤 식은땀
+                    if (k >= 1f && once(7)) sweat()
                 }
                 return k >= 1.9f && sub == null
             }
@@ -2550,7 +2730,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
                     else -> {
                         val far = abs(d) > screenW * 0.35f
                         mover.step(if (d > 0f) 1 else -1, if (far) 12f * unit else 4.5f * unit, dt, false)
-                        eyes = Eyes.HAPPY
+                        eyes = Eyes.OPEN
                         sy.target = if (far) 1f else 0.86f
                         return false
                     }
@@ -2570,7 +2750,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
             if (k >= 1.0f && once(2)) sub = startSub(Hop(1, 5f, happy = true))
             if (!runSub(dt)) {
                 pose = Sprites.FRONT
-                eyes = Eyes.HAPPY
+                eyes = Eyes.CLOSED
             }
             return k >= 1.9f && sub == null
         }
@@ -2581,7 +2761,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
                 if (c >= duet.dur && once(1)) (sub as? Sleep)?.wake()
                 if (!runSub(dt)) {
                     pose = Sprites.FRONT
-                    eyes = Eyes.HAPPY
+                    eyes = Eyes.OPEN
                     return c >= duet.dur + 1.0f
                 }
                 return false
@@ -2680,15 +2860,12 @@ class PetEngine(private val rnd: Random = Random.Default) {
         // 반쯤 감긴 눈(졸리거나 지쳤을 때)
         Eyes.DROWSY -> if (back) listOf(Cell(x, y + 0.5f, 1f, 0.22f, Cell.EYE)) else listOf(Cell(x, y + 0.45f, 1f, 0.55f, Cell.EYE))
         Eyes.TALL -> if (back) listOf(Cell(x, y, 1f, 1f, Cell.EYE)) else listOf(Cell(x, y, 1f, 2f, Cell.EYE))
-        Eyes.HAPPY -> listOf(
-            Cell(x - 0.05f, y + 0.5f, 0.38f, 0.3f, Cell.EYE),
-            Cell(x + 0.31f, y + 0.22f, 0.38f, 0.3f, Cell.EYE),
-            Cell(x + 0.67f, y + 0.5f, 0.38f, 0.3f, Cell.EYE),
-        )
+        // 꼭 감은 눈(좋아서, 힘줄 때, 기분 좋게 부비부비할 때)
+        Eyes.CLOSED -> if (back) listOf(Cell(x, y + 0.55f, 1f, 0.25f, Cell.EYE)) else listOf(Cell(x - 0.1f, y + 0.5f, 1.2f, 0.32f, Cell.EYE))
     }
 }
 
-enum class Eyes { OPEN, BLINK, TALL, HAPPY, DROWSY }
+enum class Eyes { OPEN, BLINK, TALL, CLOSED, DROWSY }
 
 /** 칸 단위 사각형 하나 */
 class Cell(val x: Float, val y: Float, val w: Float, val h: Float, val kind: Int) {

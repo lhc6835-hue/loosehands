@@ -72,6 +72,8 @@ object PetRequest {
   prank 몰래 다가가서 놀래키기, sleep_together 같이 낮잠
 - "다들 모여", "친구들 불러" 하면 gather.
 - "공놀이 하자", "공 차봐" 하면 ball. [상태]에 장난감 공 위치가 나와. 사용자가 공을 던지면 너희는 알아서 쫓아가.
+- "영화 보자", "영화관 모드 켜줘", "같이 영상 보자" 하면 movie_on. 다들 바닥 가운데 나란히 앉아서 뒤돌아 화면을 봐. "영화 끝", "영화관 꺼줘" 하면 movie_off.
+  [상태]에 영화관 모드라고 나오면 지금 사용자랑 같이 영상 보는 중이니까 조용히 짧게 대답해.
 - 친구가 없는데 친구랑 놀라고 하면 play는 쓰지 말고 혼자라서 아쉽다고 짧게 말해.
 
 폰 상태
@@ -97,6 +99,8 @@ actions 종류 (안 쓰는 필드는 null)
 - play: 친구랑 놀기. game, with 사용.
 - gather: 친구들을 내 옆으로 부르기.
 - ball: 장난감 공을 꺼내서 뻥 차기(친구들도 쫓아와).
+- movie_on: 영화관 모드 켜기(다 같이 바닥에 앉아 화면 보기).
+- movie_off: 영화관 모드 끄기.
 """.trim()
 
     private val nullableNumber = mapOf("anyOf" to listOf(mapOf("type" to "number"), mapOf("type" to "null")))
@@ -118,7 +122,7 @@ actions 종류 (안 쓰는 필드는 null)
                                     "enum" to listOf(
                                         "move_to", "move_by", "hop", "dance", "greet", "look_around",
                                         "tinker", "sleep", "wake_up", "hide", "drop", "surprised", "stay", "roam",
-                                "play", "gather", "ball",
+                                "play", "gather", "ball", "movie_on", "movie_off",
                                     ),
                                 ),
                                 "x" to nullableNumber,

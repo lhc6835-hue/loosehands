@@ -58,7 +58,8 @@ fun main() {
                 r < 0.32f -> PetCommand("hide", side = if (rnd.nextBoolean()) "left" else "right")
                 r < 0.40f -> PetCommand("drop")
                 r < 0.60f -> PetCommand("play", game = listOf("greet", "high_five", "dance", "hammer", "nuzzle", "chase", "follow", "stack", "prank", "sleep_together").random(rnd), with = names.random(rnd))
-                r < 0.65f -> PetCommand("gather")
+                r < 0.62f -> PetCommand("gather")
+                r < 0.65f -> PetCommand(if (rnd.nextBoolean()) "movie_on" else "movie_off")
                 r < 0.70f -> PetCommand("stay")
                 r < 0.80f -> PetCommand("roam")
                 r < 0.85f -> PetCommand("sleep", seconds = 5f)
@@ -116,7 +117,11 @@ fun main() {
         // 폰 상태: 배터리가 오르락내리락, 충전기 꽂았다 뺐다, 밤낮 바뀌기, 화면 껐다 켜기
         if (rnd.nextFloat() < 0.004f) {
             when (rnd.nextInt(4)) {
-                0 -> charging = !charging
+                0 -> {
+                    charging = !charging
+                    // 영화관 모드도 가끔 켰다 껐다(화면도 가로/세로로 돌려요)
+                    if (rnd.nextFloat() < 0.5f) world.setCinema(!world.cinema)
+                }
                 1 -> level = rnd.nextInt(0, 101)
                 2 -> world.setClock(rnd.nextInt(24), rnd.nextInt(60))
                 else -> world.screenOn(if (rnd.nextBoolean()) 3600f else 30f)

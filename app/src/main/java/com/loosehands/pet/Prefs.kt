@@ -30,6 +30,24 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("ball", true)
         set(v) = sp.edit().putBoolean("ball", v).apply()
 
+    /** 영화관 모드(다들 바닥에 모여 앉아 화면 보기) */
+    var cinema: Boolean
+        get() = sp.getBoolean("cinema", false)
+        set(v) = sp.edit().putBoolean("cinema", v).apply()
+
+    /** 화면 가장자리의 작은 메뉴 버튼 */
+    var menuButton: Boolean
+        get() = sp.getBoolean("menu_button", true)
+        set(v) = sp.edit().putBoolean("menu_button", v).apply()
+
+    /** 메뉴 버튼 자리: 왼쪽 벽인지, 높이(0 위 ~ 1 아래) */
+    var menuLeft: Boolean
+        get() = sp.getBoolean("menu_left", false)
+        set(v) = sp.edit().putBoolean("menu_left", v).apply()
+    var menuY: Float
+        get() = sp.getFloat("menu_y", 0.42f)
+        set(v) = sp.edit().putFloat("menu_y", v).apply()
+
     /** 펫 목록(최소 한 마리) */
     var pets: List<PetSpec>
         get() {

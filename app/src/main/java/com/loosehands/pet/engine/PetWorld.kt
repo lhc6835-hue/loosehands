@@ -3,6 +3,7 @@ package com.loosehands.pet.engine
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.hypot
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sign
 import kotlin.random.Random
@@ -105,6 +106,12 @@ class PetWorld(private val rnd: Random = Random.Default) {
     private var lastSigh = -999f
     private class Pending(val at: Float, val pet: PetEngine, val f: (PetEngine) -> Unit)
     private val pending = ArrayList<Pending>()
+    /** 펫이 움직이는 도중에 세상 전체를 바꾸는 부탁(영화관 켜기 등)은 다음 프레임 처음에 해요 */
+    private val later = ArrayList<() -> Unit>()
+
+    /** 영화관 모드: 다들 바닥 가운데 모여 앉아 화면을 봐요 */
+    var cinema = false
+        private set
 
     fun add(e: PetEngine) {
         pets.add(e)
@@ -114,8 +121,10 @@ class PetWorld(private val rnd: Random = Random.Default) {
         e.onBall = { me -> playBallWith(me) }
         e.toyNote = { ballNote() }
         e.phoneNote = { phoneNote() }
+        e.onCinema = { on -> later.add { setCinema(on) } }
         applyMood(e)
         if (sw > 0f) e.setScreen(sw, stop, sfloor)
+        if (cinema) assignSeats()
     }
 
     fun remove(e: PetEngine) {
@@ -127,20 +136,30 @@ class PetWorld(private val rnd: Random = Random.Default) {
         e.onBall = null
         e.toyNote = null
         e.phoneNote = null
+        e.onCinema = null
         pending.removeAll { it.pet === e }
+        if (cinema) assignSeats()
         ball?.let { if (it.held === e) it.held = null }
     }
 
     fun setScreen(width: Float, top: Float, floor: Float) {
+        val widthChanged = abs(width - sw) > 0.5f
         sw = width
         stop = top
         sfloor = floor
         for (p in pets) p.setScreen(width, top, floor)
+        // 화면이 돌아가면(가로로 영상 보기) 자리를 새 가운데로 다시 잡아요
+        if (cinema && widthChanged) assignSeats()
     }
 
     fun update(dtIn: Float) {
         val dt = dtIn.coerceIn(0f, 0.05f)
         time += dt
+        if (later.isNotEmpty()) {
+            val todo = ArrayList(later)
+            later.clear()
+            for (f in todo) f()
+        }
         if (pending.isNotEmpty()) {
             // 반응은 for 도중에 목록이 바뀌지 않게 먼저 골라내고 실행해요
             val due = pending.filter { it.at <= time }
@@ -189,6 +208,31 @@ class PetWorld(private val rnd: Random = Random.Default) {
             o.comeTo(caller, side * 11f * ((k + 1) / 2))
         }
         if (k == 0) caller.shrug()
+    }
+
+    // ─────────────────────────────────────────────────────
+    // 영화관 모드
+    // ─────────────────────────────────────────────────────
+
+    fun setCinema(on: Boolean) {
+        if (on == cinema) return
+        cinema = on
+        if (on) {
+            // 놀던 건 그만하고 자리로
+            for (d in duets) d.aborted = true
+            assignSeats()
+        } else {
+            for (p in pets) p.leaveSeat()
+        }
+    }
+
+    /** 바닥 가운데부터 나란히 자리를 줘요. 지금 왼쪽에 있는 애가 왼쪽 자리(서로 길을 안 건너게) */
+    private fun assignSeats() {
+        if (sw <= 0f || pets.isEmpty()) return
+        val sorted = pets.sortedBy { it.centerX }
+        val n = sorted.size
+        val gap = min(13f * unit, (sw - 16f * unit) / max(1, n - 1))
+        for ((i, p) in sorted.withIndex()) p.takeSeat(sw / 2f + (i - (n - 1) / 2f) * gap)
     }
 
     // ─────────────────────────────────────────────────────
@@ -361,6 +405,7 @@ class PetWorld(private val rnd: Random = Random.Default) {
     }
 
     private fun exciteAll(b: Ball, chance: Float, except: PetEngine? = null) {
+        if (cinema) return
         for (p in pets) if (p !== except && !p.isPlayingBall && p.canPlayBall() && rnd.nextFloat() < chance * p.playfulness) p.startBall(b)
     }
 
@@ -500,6 +545,8 @@ class PetWorld(private val rnd: Random = Random.Default) {
     private fun ready(a: PetEngine, b: PetEngine) = time >= (cool[key(a, b)] ?: 0f)
 
     private fun scan() {
+        // 영화관에선 다들 얌전히 봐요
+        if (cinema) return
         // 공놀이: 누가 차면 근처 친구들도 끼어들고, 공이 오래 가만히 있으면 가끔 누가 와서 굴려요(혼자여도)
         val ball = this.ball
         if (ball != null && !ball.grabbed) {
