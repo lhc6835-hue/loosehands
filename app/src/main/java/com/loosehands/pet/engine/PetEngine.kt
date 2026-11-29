@@ -129,6 +129,8 @@ class PetEngine(private val rnd: Random = Random.Default) {
     val isSleeping get() = current is Sleep || (current as? SocialAct)?.duet?.kind == Social.SLEEP_TOGETHER
     val isHidden get() = (current as? Peek)?.hiding == true
     val isFree get() = free
+    /** 지금 하고 있는 행동 이름(점검/디버그용) */
+    val activityName: String get() = (current?.javaClass?.simpleName ?: "-") + ((current as? SocialAct)?.duet?.kind?.let { ":$it" } ?: "")
     /** 들려 있거나, 던져져서 떨어지거나, 벽에 달라붙는 중(빠르게 움직이는 때) */
     val isAirborne get() = dragging || current is Fall || current is Drop || current is Attach
     /** 지금 면 위에서의 위치 */
@@ -161,9 +163,13 @@ class PetEngine(private val rnd: Random = Random.Default) {
         if (!placed) {
             placed = true
             surface = FLOOR
-            s = len(FLOOR) / 2f
+            // 여러 마리가 한자리에 겹쳐 나오지 않게 바닥 아무 데나
+            s = len(FLOOR) * rnd.range(0.15f, 0.85f)
         } else if (!free) {
-            s = (s / oldLen * len(surface)).coerceIn(0f, len(surface))
+            // 벽 길이가 바뀌면(키보드 등) 비율대로 옮겨요. 숨어 있거나 막 떨어져서 범위 밖이어도
+            // 억지로 안쪽으로 끌어당기지 않아요(툭 튀어 보이니까)
+            val newLen = len(surface)
+            if (abs(newLen - oldLen) > 0.5f) s *= newLen / oldLen
         } else {
             x = x.coerceIn(0f, width)
             y = y.coerceIn(top, floor)
@@ -181,6 +187,8 @@ class PetEngine(private val rnd: Random = Random.Default) {
             val cur = current
             if (thinking && cur !is Tinker && (cur == null || cur.interruptible)) {
                 cur?.end()
+                // 하던 길(모서리 돌기 예약 등)은 버려요. 대답이 오면 새로 시킬 테니까요
+                queue.clear()
                 current = Tinker(duration = 0f, untilDoneThinking = true)
             }
             val act = current ?: nextActivity().also { current = it }
@@ -367,7 +375,9 @@ class PetEngine(private val rnd: Random = Random.Default) {
         var minY = -1f
         var maxX = 0f
         var maxY = 0f
-        for (c in cells()) {
+        val cs = cells()
+        for (i in cs.indices) {
+            val c = cs[i]
             minX = min(minX, c.x)
             maxX = max(maxX, c.x + c.w)
             minY = min(minY, c.y)
@@ -383,16 +393,11 @@ class PetEngine(private val rnd: Random = Random.Default) {
         val ca = cos(aa).toFloat()
         val sa = sin(aa).toFloat()
         val pivot = -tiltPivot * u
-        var l = Float.MAX_VALUE
-        var t = Float.MAX_VALUE
-        var r = -Float.MAX_VALUE
-        var b = -Float.MAX_VALUE
-        fun add(px: Float, py: Float) {
-            l = min(l, px)
-            r = max(r, px)
-            t = min(t, py)
-            b = max(b, py)
-        }
+        // 매 프레임 불리니까 객체를 만들지 않게 out에 바로 넣어요
+        out[0] = Float.MAX_VALUE
+        out[1] = Float.MAX_VALUE
+        out[2] = -Float.MAX_VALUE
+        out[3] = -Float.MAX_VALUE
         for (k in 0 until 4) {
             val lx = (if (k % 2 == 0) minX else maxX) * u * fs
             val ly = (if (k < 2) minY else maxY) * u * ys
@@ -400,21 +405,24 @@ class PetEngine(private val rnd: Random = Random.Default) {
             val dy = ly - pivot
             val tx = lx * ct - dy * st
             val ty = lx * st + dy * ct + pivot + bob * u
-            add(x + tx * ca - ty * sa, y + tx * sa + ty * ca)
+            grow(out, x + tx * ca - ty * sa, y + tx * sa + ty * ca)
         }
-        // 높이 뛰었을 땐 그림자까지 넣으면 터치 범위가 세로로 길어져서, 가까이 있을 때만 넣어요
+        // 높이 뛰었을 땐 그림자까지 넣으면 범위가 세로로 길어져서, 가까이 있을 때만 넣어요
         if (shadow > 0.7f) {
             val w = 4.2f * u * abs(sx.value)
             val sa2 = Math.toRadians(shadowAngle.toDouble())
             val dx = cos(sa2).toFloat()
             val dy = sin(sa2).toFloat()
-            add(shadowX + dx * w - dy * 0.5f * u, shadowY + dy * w + dx * 0.5f * u)
-            add(shadowX - dx * w + dy * 0.5f * u, shadowY - dy * w - dx * 0.5f * u)
+            grow(out, shadowX + dx * w - dy * 0.5f * u, shadowY + dy * w + dx * 0.5f * u)
+            grow(out, shadowX - dx * w + dy * 0.5f * u, shadowY - dy * w - dx * 0.5f * u)
         }
-        out[0] = l
-        out[1] = t
-        out[2] = r
-        out[3] = b
+    }
+
+    private fun grow(out: FloatArray, px: Float, py: Float) {
+        if (px < out[0]) out[0] = px
+        if (py < out[1]) out[1] = py
+        if (px > out[2]) out[2] = px
+        if (py > out[3]) out[3] = py
     }
 
     // ─────────────────────────────────────────────────────
@@ -841,7 +849,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
                 var cur = surface
                 var guard = 0
                 while (cur != toSf && guard++ < 4) {
-                    plan.add(Walk(if (dir > 0) len(cur) else 0f, run, chain = true))
+                    plan.add(Walk(0f, run, chain = true, toEnd = dir))
                     plan.add(Corner(dir, run))
                     cur = (cur + dir + 4) % 4
                 }
@@ -859,6 +867,8 @@ class PetEngine(private val rnd: Random = Random.Default) {
         private val run: Boolean,
         private val chain: Boolean = false,
         private val allowOver: Boolean = false,
+        /** 0이 아니면 숫자 대신 "지금 면의 끝"(1: 끝, -1: 처음)까지 가요. 걷는 중에 벽 길이가 바뀌어도 정확히 끝에 닿아요 */
+        private val toEnd: Int = 0,
     ) : Activity() {
         private var dir = 0
         private var v = 0f
@@ -866,8 +876,15 @@ class PetEngine(private val rnd: Random = Random.Default) {
         private var turnLeft = 0f
         private var settle = -1f
         private var tgt = 0f
+        private fun currentTarget(): Float = when {
+            toEnd > 0 -> len(surface)
+            toEnd < 0 -> 0f
+            allowOver -> target
+            else -> target.coerceIn(0f, len(surface))
+        }
+
         override fun start() {
-            tgt = if (allowOver) target else target.coerceIn(0f, len(surface))
+            tgt = currentTarget()
             dir = if (abs(tgt - s) < 0.5f) 0 else sign(tgt - s).toInt()
             turnLeft = when {
                 dir != facing -> 0.16f
@@ -895,9 +912,18 @@ class PetEngine(private val rnd: Random = Random.Default) {
                 tilt.target = 0f
                 return settle > 0.3f
             }
+            // 걷는 중에 키보드로 벽 길이가 바뀌어도 지금 끝을 넘어가지 않게 매번 맞춰요
+            tgt = if (toEnd != 0) currentTarget() else if (allowOver) tgt else tgt.coerceIn(0f, len(surface))
+            val diff = tgt - s
+            // 벽 길이가 바뀌어서 목표를 지나쳤으면 돌아서요(억지로 끌어당기지 않아요)
+            val want = if (diff >= 0f) 1 else -1
+            if (abs(diff) >= 0.5f && want != dir) {
+                dir = want
+                turn(dir)
+            }
             val climb = if (surface == FLOOR) 1f else 0.75f
             val maxV = (if (run) 26f else 10f) * unit * climb
-            val remaining = abs(tgt - s)
+            val remaining = abs(diff)
             val targetV = if (chain) maxV else min(maxV, remaining * 5f + unit * 2f)
             v += (targetV - v) * min(1f, dt * 7f)
             val stepLen = min(remaining, v * dt)
@@ -927,17 +953,23 @@ class PetEngine(private val rnd: Random = Random.Default) {
     inner class Corner(private val dir: Int, private val run: Boolean) : Activity() {
         override val interruptible = false
         private val move = CornerMove(dir, run)
-        override fun start() = move.begin()
-        override fun step(dt: Float) = move.step(dt)
-        override fun end() = move.finishIfNeeded()
+        /** 안전장치: 면 끝에 와 있지 않으면(앞 걸음이 중간에 끊긴 경우) 돌지 않아요. 돌면 순간이동해요 */
+        private var skip = false
+        override fun start() {
+            val end = if (dir > 0) len(surface) else 0f
+            skip = free || abs(s - end) > unit
+            if (!skip) move.begin()
+        }
+        override fun step(dt: Float) = skip || move.step(dt)
+        override fun end() {
+            if (!skip) move.finishIfNeeded()
+        }
     }
 
     /** 모서리 돌기 계산(걷기/술래잡기 등에서 같이 써요) */
     private inner class CornerMove(private val dir: Int, private val run: Boolean) {
         private var from = 0
         private var to = 0
-        private var cx = 0f
-        private var cy = 0f
         private var a0 = 0f
         private var a1 = 0f
         private var dur = 0.4f
@@ -946,9 +978,6 @@ class PetEngine(private val rnd: Random = Random.Default) {
         fun begin() {
             from = surface
             to = if (dir > 0) (from + 1) % 4 else (from + 3) % 4
-            val sEnd = if (dir > 0) len(from) else 0f
-            cx = baseX(from, sEnd) + nx(from) * margin
-            cy = baseY(from, sEnd) + ny(from) * margin
             a0 = angleNear(baseAngle(from), angle.value)
             a1 = a0 + if (dir > 0) -90f else 90f
             dur = if (run) 0.26f else 0.42f
@@ -969,6 +998,10 @@ class PetEngine(private val rnd: Random = Random.Default) {
             angle.value = a
             angle.target = a
             angle.velocity = 0f
+            // 모서리 중심은 매 프레임 지금 화면 기준으로 다시 구해요(도는 중에 키보드로 바닥이 바뀌어도 안 튀게)
+            val sEnd = if (dir > 0) len(from) else 0f
+            val cx = baseX(from, sEnd) + nx(from) * margin
+            val cy = baseY(from, sEnd) + ny(from) * margin
             val r = Math.toRadians(a.toDouble())
             x = cx - sin(r).toFloat() * margin
             y = cy + cos(r).toFloat() * margin
@@ -1043,6 +1076,9 @@ class PetEngine(private val rnd: Random = Random.Default) {
         private var first = true
         private var hearted = false
         private val dur = 0.5f
+
+        /** 공중에 떠 있을 땐 끊지 않아요(끊으면 바닥으로 순간이동해요) */
+        override val interruptible: Boolean get() = phase != 1
 
         override fun start() {
             tiltPivot = 4f
@@ -1365,6 +1401,8 @@ class PetEngine(private val rnd: Random = Random.Default) {
             lift = 0f
             tiltPivot = 4f
             angle.target = angleNear(0f, angle.value)
+            // 떨어지기 시작한 첫 프레임에 바닥 그림자가 진하게 번쩍이지 않게 거리에 맞춰 바로 정해요
+            shadow = (1f - (floorY - y) / (unit * 30f)).coerceIn(0f, 1f)
         }
         override fun step(dt: Float): Boolean {
             if (landed >= 0f) {
@@ -1372,14 +1410,26 @@ class PetEngine(private val rnd: Random = Random.Default) {
                 pose = if (landed < 0.1f) Sprites.FRONT_SPLAY else Sprites.FRONT
                 eyes = if (landed < 0.3f) Eyes.TALL else Eyes.OPEN
                 shadow = 1f
-                return landed > 0.45f
+                if (landed > 0.45f) {
+                    // 모서리 쪽에 내려앉았으면 한 발짝 걸어 들어와요
+                    if (s < 0f || s > len(FLOOR)) queue.addFirst(Walk(s.coerceIn(0f, len(FLOOR)), run = false))
+                    return true
+                }
+                return false
             }
             vy += 230f * unit * dt
             vx *= (1f - min(1f, dt * 0.8f))
             x += vx * dt
             y += vy * dt
-            if (x < margin) { x = margin; vx = -vx * 0.5f }
-            if (x > screenW - margin) { x = screenW - margin; vx = -vx * 0.5f }
+            // 벽 쪽(모서리 반경 안)에 있으면 한 번에 옮기지 않고 떨어지는 동안 부드럽게 안쪽으로 밀어요
+            if (x < margin) {
+                x += (margin - x) * min(1f, dt * 8f)
+                if (vx < 0f) vx = -vx * 0.5f
+            }
+            if (x > screenW - margin) {
+                x -= (x - (screenW - margin)) * min(1f, dt * 8f)
+                if (vx > 0f) vx = -vx * 0.5f
+            }
             if (abs(vx) > unit * 3f) facing = if (vx > 0) 1 else -1
             pose = if (vy < 0f) Sprites.ARMS_UP else Sprites.ARMS_MID
             eyes = Eyes.TALL
@@ -1387,7 +1437,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
             shadow = (1f - (floorY - y) / (unit * 30f)).coerceIn(0f, 1f)
             if (y >= floorY) {
                 surface = FLOOR
-                s = (x - margin).coerceIn(0f, len(FLOOR))
+                s = x - margin
                 free = false
                 lift = 0f
                 val impact = min(1f, vy / (unit * 90f))
@@ -1463,6 +1513,10 @@ class PetEngine(private val rnd: Random = Random.Default) {
     ) : Activity() {
         private var s0 = 0f
         private var landed = -1f
+
+        /** 공중에 떠 있을 땐 끊지 않아요 */
+        override val interruptible: Boolean get() = !started || landed >= 0f
+
         override fun start() {
             s0 = s
             sx.value = 0.85f
@@ -1519,8 +1573,10 @@ class PetEngine(private val rnd: Random = Random.Default) {
         private var jumpAt = 0f
         private var landS = 0f
         private var carried = 0f
+        /** 화면 가장자리에 숨어 있다 끌려왔으면 먼저 안쪽으로 걸어 나와요(모서리로 툭 튀지 않게) */
+        private var walkIn: Walk? = null
 
-        override val interruptible: Boolean get() = !mover.inCorner && !free
+        override val interruptible: Boolean get() = !mover.inCorner && !free && sub?.interruptible != false && walkIn?.interruptible != false
 
         private fun once(i: Int) = fired.add(i)
 
@@ -1577,12 +1633,24 @@ class PetEngine(private val rnd: Random = Random.Default) {
                 phase = 1
                 duet.ready[role] = true
             }
-            if (kind == Social.SLEEP_TOGETHER && role == 1) sub = startSub(Sleep(Float.MAX_VALUE))
+            if (kind == Social.SLEEP_TOGETHER && role == 1) {
+                sub = startSub(Sleep(Float.MAX_VALUE))
+            } else if (!free && (s < 0f || s > len(surface))) {
+                walkIn = Walk(s.coerceIn(0f, len(surface)), run = false).also {
+                    it.started = true
+                    it.start()
+                }
+            }
         }
 
         override fun step(dt: Float): Boolean {
             if (!duet.aborted && kind.twoSided && !partnerStillIn()) duet.aborted = true
             if (duet.aborted) return abortStep(dt)
+            val w = walkIn
+            if (w != null) {
+                if (w.update(dt)) walkIn = null
+                return false
+            }
             when (phase) {
                 0 -> {
                     if (approach(dt)) {
@@ -1625,6 +1693,11 @@ class PetEngine(private val rnd: Random = Random.Default) {
                     it.started = true
                     it.start()
                 }
+                return false
+            }
+            // 점프 중이었으면 착지까지는 마저 해요(중간에 끊으면 바닥으로 순간이동해요)
+            if (sub?.interruptible == false) {
+                runSub(dt)
                 return false
             }
             if (outro < 0f) {
@@ -1895,7 +1968,10 @@ class PetEngine(private val rnd: Random = Random.Default) {
                     // 친구를 태우고 몇 걸음 걸어요
                     val dir = duet.dir.toInt()
                     val lim = unit * 9f
-                    val ns = (s + dir * 6f * unit * dt).coerceIn(lim, max(lim, len(surface) - lim))
+                    // 끝 쪽으론 더 못 나가게만 막고, 이미 끝 근처에 있어도 안쪽으로 확 끌어당기진 않아요
+                    var ns = s + dir * 6f * unit * dt
+                    if (dir < 0) ns = max(ns, min(s, lim))
+                    if (dir > 0) ns = min(ns, max(s, len(surface) - lim))
                     carried += abs(ns - s)
                     s = ns
                     if (facing != dir) turn(dir)

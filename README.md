@@ -37,7 +37,7 @@
 | `PetGesture.kt` | 톡(말 걸기) / 잡고 움직이기(바로 집어 들기) 구분 |
 | `brain/PetRequest.kt` | Claude에 보내는 요청: 성격/말투 프롬프트, 대답 JSON 스키마 |
 | `ClaudeChat.kt` | 요청 보내고 대답(말 + 행동 목록) 받기, 최근 대화 8턴 기억 |
-| `PetService.kt` | 포그라운드 서비스. 펫마다 모양에 딱 맞는 오버레이 창(그래서 펫 주변은 터치가 아래 앱으로 가요), 말풍선 창, 터치가 통과되는 효과 창 하나, 키보드 감지 |
+| `PetService.kt` | 포그라운드 서비스. 펫마다 크기가 고정된 창 두 개(작은 15칸/큰 21칸)를 바꿔 쓰고 위치만 옮겨요(창 크기를 바꾸면 안드로이드가 창을 붙잡아둬서 끊기거든요). 말풍선 창, 터치가 통과되는 효과 창 하나, 키보드 감지 |
 | `PetPainter.kt` / `BubbleView.kt` | 펫과 생각 풍선 그리기 |
 | `ChatActivity.kt` | 펫을 눌렀을 때 뜨는 입력창(음성 입력 포함) |
 | `MainActivity.kt` | 설정 화면(권한, API 키, 펫 목록과 색 고르기, 모델, 크기). 위쪽 미리보기에서 펫들이 실제로 놀아요 |
@@ -51,6 +51,8 @@
 ./gradlew assembleDebug                                   # app/build/outputs/apk/debug/app-debug.apk
 ./gradlew :tools:preview:run --args="/tmp/frames"         # 모션 미리보기 PNG 프레임
 ./gradlew :tools:preview:apiCheck                         # Claude 요청 모양 점검(키 필요 없음)
+./gradlew :tools:preview:jumpCheck                        # 순간이동 탐지기(펫 5마리 10분 시뮬레이션, SEED=숫자로 바꿔가며)
+./gradlew :tools:preview:resizeCheck                      # 펫 창 배치 점검(창 크기 변경 0번, 잘림 확인)
 ```
 
 Android SDK 35가 필요해요. `app/debug.keystore`는 개발용 서명 키예요. 어디서 빌드해도 서명이 같아서 폰에서 업데이트 설치가 돼요. 비밀 키가 아니니 그대로 둬도 괜찮아요.

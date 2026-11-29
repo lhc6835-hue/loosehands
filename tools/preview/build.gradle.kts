@@ -31,3 +31,15 @@ tasks.register<JavaExec>("resizeCheck") {
     mainClass.set("ResizeCheckKt")
     classpath = sourceSets["main"].runtimeClasspath
 }
+
+tasks.register<JavaExec>("sizeStats") {
+    group = "verification"
+    mainClass.set("SizeStatsKt")
+    classpath = sourceSets["main"].runtimeClasspath
+}
+
+tasks.register<JavaExec>("jumpCheck") {
+    group = "verification"
+    mainClass.set("JumpCheckKt")
+    classpath = sourceSets["main"].runtimeClasspath
+}

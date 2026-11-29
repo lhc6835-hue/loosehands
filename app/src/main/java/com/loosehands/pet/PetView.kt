@@ -19,8 +19,11 @@ import kotlin.math.hypot
  */
 class PetView(context: Context, private val engine: PetEngine, var palette: PetPalette) : View(context) {
     private val loc = IntArray(2)
+    /** 지금 이 창에 펫을 그릴지(펫마다 창이 두 개라 안 쓰는 창은 비워둬요) */
+    var showing = true
 
     override fun onDraw(canvas: Canvas) {
+        if (!showing) return
         getLocationOnScreen(loc)
         PetPainter.drawPet(canvas, engine, loc[0].toFloat(), loc[1].toFloat(), palette)
     }

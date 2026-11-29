@@ -55,8 +55,13 @@ class ClaudeChat(private val prefs: Prefs) {
         }
     }
 
-    fun clearHistory() {
-        exec.execute { history.clear() }
+    /** 펫을 빼거나 다시 만들 때 스레드와 연결을 정리해요 */
+    fun close() {
+        exec.execute {
+            try { client?.close() } catch (_: Exception) {}
+            client = null
+        }
+        exec.shutdown()
     }
 
     private fun clientFor(key: String): AnthropicClient {

@@ -71,7 +71,9 @@ object PetPainter {
         c.scale(e.sx.value * e.facing, e.sy.value)
         // 칸 사이에 실금이 보이지 않도록 살짝 겹쳐 그려요
         val seam = 0.7f / max(0.3f, min(abs(e.sx.value), abs(e.sy.value)))
-        for (cell in e.cells()) {
+        val cs = e.cells()
+        for (i in cs.indices) {
+            val cell = cs[i]
             val l = cell.x * u
             val t = cell.y * u
             val extra = if (cell.kind == Cell.EYE) 0f else seam
@@ -82,7 +84,8 @@ object PetPainter {
 
     /** 하트, Z, 별 같은 효과만 */
     fun drawParticles(c: Canvas, e: PetEngine, ox: Float, oy: Float) {
-        for (p in e.particles) drawParticle(c, p, e.unit, ox, oy)
+        val ps = e.particles
+        for (i in ps.indices) drawParticle(c, ps[i], e.unit, ox, oy)
     }
 
     private fun drawParticle(c: Canvas, p: Particle, u: Float, ox: Float, oy: Float) {

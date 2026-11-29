@@ -43,8 +43,16 @@ class PetService : Service() {
         const val EXTRA_PET = "pet"
         private const val CHANNEL = "pet"
         private const val NOTI_ID = 1
-        /** 들고 있거나 떨어질 때 창 크기(칸). 대롱대롱 기울어진 모습까지 들어가는 크기 */
-        private const val AIR_SIZE = 19f
+        /** 평소에 쓰는 작은 창 한 변(칸). 걷기/서 있기/벽에 붙기 등 대부분(95%)이 들어가요 */
+        private const val SMALL = 15f
+        /** 점프로 쭉 늘어나거나 망치를 들거나, 들려서 대롱대롱할 때 쓰는 큰 창 한 변(칸) */
+        private const val BIG = 21f
+        /** 안 쓰는 창을 치워두는 화면 밖 위치 */
+        private const val OFF = -30000
+        /** 창을 바꿔 쓸 때 전에 쓰던 창을 몇 프레임 더 남겨둘지(깜빡임 방지) */
+        private const val OVERLAP_FRAMES = 3
+        /** 프레임 간격 하한. 120Hz는 60fps로, 90Hz·60Hz는 그대로 돌아요 */
+        private const val MIN_FRAME_NS = 10_000_000L
         /** 효과(하트, Z…) 창 투명도. 0.8 이하여야 아래 앱으로 터치가 통과돼요(안드로이드 12+) */
         private const val FX_ALPHA = 0.75f
         /** 다른 앱에서 타이핑 중일 때 펫 투명도. 두 마리가 겹쳐도 터치가 통과되게 낮게 */
@@ -84,27 +92,44 @@ class PetService : Service() {
             name = spec.name
         }
         var palette = PetPalette(spec.color)
-        val view = PetView(this@PetService, engine, palette)
-        val params = overlayParams(1, 1)
+        /** 크기가 고정된 창 두 개(작은/큰)를 바꿔 써요. 실행 중엔 창 크기를 절대 안 바꿔요. */
+        val small = PetView(this@PetService, engine, palette)
+        val smallParams = overlayParams((SMALL * u).roundToInt(), (SMALL * u).roundToInt())
+        val big = PetView(this@PetService, engine, palette).apply { showing = false }
+        val bigParams = overlayParams((BIG * u).roundToInt(), (BIG * u).roundToInt()).apply {
+            x = OFF
+            y = OFF
+        }
+        var useBig = false
+        /** 작은 창에 다시 들어가기 시작한 시각(초). 아니면 -1 */
+        var fitSince = -1f
+        /** 바꾸기 전에 쓰던 창과 남은 프레임 수 */
+        var retiring: PetView? = null
+        var retireFrames = 0
+        /** 손가락이 닿아 있음. 이땐 손가락이 닿은 창을 화면 밖으로 치우지 않아요(손동작이 끊길 수 있어서) */
+        var touching = false
+        /** 손가락을 뗀 뒤 치울 창 */
+        var parkLater: PetView? = null
+
+        val activeView get() = if (useBig) big else small
+        val activeParams get() = if (useBig) bigParams else smallParams
+        fun paramsOf(v: PetView) = if (v === big) bigParams else smallParams
         val bubble = BubbleView(this@PetService).apply { setPalette(palette) }
         val bubbleParams = overlayParams(1, 1)
         var bubbleAdded = false
         var bubbleHideAt = Float.MAX_VALUE
+        /** 말풍선 크기를 바꾼 직후 몇 프레임은 위치를 안 옮겨요(크기 확정 전에 옮기면 창이 얼어요) */
+        var bubbleHold = 0
         val chat = ClaudeChat(prefs)
         var seq = 0
-        /** 손가락이 펫에 닿아 있음 */
-        var pressed = false
-        /** 들기/떨어지기용 큰 창 상태 */
-        var big = false
-        /** 창을 줄여도 될 만큼 작아진 게 언제부터였는지(초). 아니면 -1 */
-        var shrinkSince = -1f
 
         fun update(sp: PetSpec) {
             spec = sp
             engine.name = sp.name
             if (palette.body != sp.color) {
                 palette = PetPalette(sp.color)
-                view.palette = palette
+                small.palette = palette
+                big.palette = palette
                 bubble.setPalette(palette)
             }
         }
@@ -130,6 +155,7 @@ class PetService : Service() {
     private var passThroughWait = 0f
     private var probe: View? = null
     private var lastFrame = 0L
+    private var frameCount = 0L
     private var screenOn = true
     private var frameScheduled = false
 
@@ -304,18 +330,26 @@ class PetService : Service() {
     @SuppressLint("ClickableViewAccessibility")
     private fun addSlotWindows(slot: Slot) {
         placePetWindow(slot, force = true)
-        if (passThrough) {
-            slot.params.flags = slot.params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            slot.params.alpha = PASS_ALPHA
+        for (p in listOf(slot.smallParams, slot.bigParams)) {
+            if (passThrough) {
+                p.flags = p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                p.alpha = PASS_ALPHA
+            }
         }
-        val gesture = PetGesture(slot.engine, onPress = { slot.pressed = it }) { openChat(slot.spec.id) }
-        slot.view.setOnTouchListener { _, e -> gesture.onTouch(e.actionMasked, e.rawX, e.rawY, e.eventTime) }
-        wm.addView(slot.view, slot.params)
+        // 두 창이 같은 손동작 처리기를 같이 써요(누른 창이 바뀌어도 하나의 손동작으로 이어져요)
+        val gesture = PetGesture(slot.engine, onPress = { slot.touching = it }) { openChat(slot.spec.id) }
+        for (v in listOf(slot.small, slot.big)) {
+            v.setOnTouchListener { _, e -> gesture.onTouch(e.actionMasked, e.rawX, e.rawY, e.eventTime) }
+        }
+        wm.addView(slot.small, slot.smallParams)
+        wm.addView(slot.big, slot.bigParams)
         slot.bubble.setOnClickListener { hideBubble(slot) }
     }
 
     private fun removeSlotWindows(slot: Slot) {
-        try { wm.removeView(slot.view) } catch (_: Exception) {}
+        slot.chat.close()
+        try { wm.removeView(slot.small) } catch (_: Exception) {}
+        try { wm.removeView(slot.big) } catch (_: Exception) {}
         hideBubble(slot)
     }
 
@@ -357,74 +391,84 @@ class PetService : Service() {
     private val bb = FloatArray(4)
 
     /**
-     * 펫 창을 펫 모양에 맞는 크기로 놓아요. 창 안은 전부 터치를 가져가니까 창이 작을수록
-     * 펫 주변을 눌러도 아래 앱이 제대로 받아요.
+     * 펫 창 놓기.
      *
-     * 창 크기를 바꾸면 안드로이드가 새 크기로 다시 그릴 때까지 창을 붙잡아둬서, 그동안 펫이 멈춰 보여요.
-     * 그래서 크기는 펫이 가만히 있을 때 바꾸고, 빠르게 움직이는 동안엔 위치만 옮겨요.
-     *  - 손가락이 닿는 순간(아직 안 움직일 때) 들기용 큰 정사각형으로 미리 바꿔두고
-     *  - 들고 다니거나 떨어지는 동안엔 크기는 그대로, 위치만 따라가요
-     *  - 평소엔 커질 땐 바로(한 칸 여유), 작아지는 건 0.8초 동안 계속 작을 때만
+     * 안드로이드는 창 크기를 바꾸면 새 크기로 다시 그려질 때까지 창을 붙잡아두는데, 그 사이에
+     * 창을 또 옮기면(펫이 움직이면 매 프레임 옮겨요) 확정이 계속 미뤄져서 창이 통째로 얼어요.
+     * 그래서 실행 중엔 창 크기를 절대 바꾸지 않아요. 대신 크기가 고정된 창 두 개를 바꿔 써요.
+     *  - 작은 창(15칸): 평소. 창이 작을수록 펫 주변을 눌러도 아래 앱이 받아요
+     *  - 큰 창(21칸): 들려 있거나 떨어질 때, 점프로 쭉 늘어나거나 망치를 들어 작은 창을 넘칠 때
+     * 위치 옮기기는 얼지 않아요. 안 쓰는 창은 화면 밖에 치워두고 그리지 않아요.
      */
     private fun placePetWindow(slot: Slot, force: Boolean = false) {
         val e = slot.engine
-        val p = slot.params
-        val maxBottom = floorNow + 1.2f * u
-        val q = u.coerceAtLeast(1f)
         e.bounds(bb)
         val pad = 0.6f * u
-        val l = bb[0] - pad
-        val t = bb[1] - pad
-        val r = bb[2] + pad
-        // 창이 바닥선 아래(키보드, 내비게이션 바)로는 내려가지 않게 해요
-        val b = minOf(bb[3] + pad, maxBottom).coerceAtLeast(t + 1f)
-        val tw = (ceil((r - l) / q) * q).roundToInt()
-        val th = (ceil((b - t) / q) * q).roundToInt()
-        var w = p.width
-        var h = p.height
+        val bw = bb[2] - bb[0] + 2 * pad
+        val bh = bb[3] - bb[1] + 2 * pad
+        val cx = (bb[0] + bb[2]) / 2f
+        val cy = (bb[1] + bb[3]) / 2f
+        val smallPx = SMALL * u
 
-        if (e.isAirborne || slot.pressed) {
-            val air = (AIR_SIZE * u).roundToInt()
-            w = maxOf(w, air, tw)
-            h = maxOf(h, air, th)
-            slot.big = true
-            slot.shrinkSince = -1f
-        } else if (force) {
-            w = tw
-            h = th
-            slot.shrinkSince = -1f
+        // 작은 창 / 큰 창 고르기
+        val needBig = e.isAirborne || bw > smallPx || bh > smallPx
+        if (needBig) {
+            slot.fitSince = -1f
+            if (!slot.useBig) switchWindow(slot, toBig = true, force = force)
+        } else if (slot.useBig) {
+            // 다시 작아져도 바로 안 바꾸고, 조금 지켜본 다음에 바꿔요(왔다 갔다 방지)
+            if (slot.fitSince < 0f) slot.fitSince = world.time
+            if (world.time - slot.fitSince > 0.4f) {
+                slot.fitSince = -1f
+                switchWindow(slot, toBig = false, force = force)
+            }
+        }
+
+        // 쓰는 창을 펫 가운데에 놓아요(바닥선 아래로는 안 내려가게)
+        val p = slot.activeParams
+        val size = p.width
+        // 바닥 모서리에서 몸을 돌릴 땐 몸 뒤쪽이 바닥선 아래로 살짝 내려가요. 그땐 잘리지 않게 그만큼만 허용해요
+        val maxBottom = maxOf(floorNow + 1.2f * u, bb[3] + pad)
+        val wx = (cx - size / 2f).roundToInt()
+        val wy = minOf(cy - size / 2f, maxBottom - size).roundToInt()
+        moveWindow(slot.activeView, p, wx, wy, force)
+
+        // 바꾸기 전 창은 몇 프레임 더 그 자리에서 보여준 다음 치워요(깜빡임 방지)
+        val old = slot.retiring
+        if (old != null && --slot.retireFrames <= 0) {
+            old.showing = false
+            old.invalidate()
+            if (slot.touching) slot.parkLater = old else moveWindow(old, slot.paramsOf(old), OFF, OFF, force)
+            slot.retiring = null
+        }
+        val park = slot.parkLater
+        if (park != null && (!slot.touching || park === slot.activeView)) {
+            if (park !== slot.activeView) moveWindow(park, slot.paramsOf(park), OFF, OFF, force)
+            slot.parkLater = null
+        }
+    }
+
+    private fun switchWindow(slot: Slot, toBig: Boolean, force: Boolean) {
+        val from = slot.activeView
+        slot.useBig = toBig
+        slot.activeView.showing = true
+        // 앞서 치우던(치울) 창이 지금 쓸 창이면 그냥 이어서 써요
+        if (slot.retiring === slot.activeView) slot.retiring = null
+        if (slot.parkLater === slot.activeView) slot.parkLater = null
+        if (force) {
+            from.showing = false
+            moveWindow(from, slot.paramsOf(from), OFF, OFF, force = true)
         } else {
-            if (slot.big) {
-                // 방금 착지했어요. 줄이는 건 조금 가만히 있은 다음에
-                slot.big = false
-                slot.shrinkSince = world.time
-            }
-            // 커져야 하면 바로, 한 칸 여유 있게
-            if (tw > w) w = (tw + q).roundToInt()
-            if (th > h) h = (th + q).roundToInt()
-            // 줄어드는 건 0.8초 동안 계속 작을 때만
-            val canShrink = tw < w - 2.5f * q || th < h - 2.5f * q
-            if (canShrink) {
-                if (slot.shrinkSince < 0f) slot.shrinkSince = world.time
-                if (world.time - slot.shrinkSince > 0.8f) {
-                    w = (tw + q).roundToInt()
-                    h = (th + q).roundToInt()
-                    slot.shrinkSince = -1f
-                }
-            } else {
-                slot.shrinkSince = -1f
-            }
+            slot.retiring = from
+            slot.retireFrames = OVERLAP_FRAMES
         }
-        // 펫이 창 가운데 오게(바닥 아래로는 안 내려가게) 놓아요
-        val wx = ((l + r) / 2f - w / 2f).roundToInt()
-        val wy = minOf((t + b) / 2f - h / 2f, maxBottom - h).roundToInt()
-        if (force || wx != p.x || wy != p.y || w != p.width || h != p.height) {
-            p.x = wx
-            p.y = wy
-            p.width = w
-            p.height = h
-            if (!force) wm.updateViewLayout(slot.view, p)
-        }
+    }
+
+    private fun moveWindow(v: View, p: WindowManager.LayoutParams, x: Int, y: Int, force: Boolean) {
+        if (!force && p.x == x && p.y == y) return
+        p.x = x
+        p.y = y
+        if (!force) try { wm.updateViewLayout(v, p) } catch (_: Exception) {}
     }
 
     // ── 효과 창 ─────────────────────────────────────────
@@ -464,18 +508,32 @@ class PetService : Service() {
 
     private fun onFrame(t: Long) {
         frameScheduled = false
-        if (!isRunning || slots.isEmpty()) return
+        if (!isRunning) return
+        // 120Hz 화면에서도 초당 60번만 움직여요. 창 옮기기 요청이 반으로 줄어서 덜 끊겨요
+        if (lastFrame != 0L && t - lastFrame < MIN_FRAME_NS) {
+            if (screenOn) scheduleFrame()
+            return
+        }
         val dt = if (lastFrame == 0L) 1f / 60f else (t - lastFrame) / 1e9f
         lastFrame = t
+        frameCount++
+        if (slots.isEmpty()) {
+            if (screenOn) scheduleFrame()
+            return
+        }
         followKeyboard(dt)
         world.update(dt)
-        // 효과는 있을 때만 다시 그려요(마지막 한 번은 지우려고 더 그려요)
-        val anyFx = slots.values.any { it.engine.particles.isNotEmpty() }
-        if (anyFx || effectsDirty) effects?.invalidate()
-        effectsDirty = anyFx
+        // 효과(Z, 하트…)는 화면 전체 창이라 있을 때만, 초당 30번만 다시 그려요(마지막 한 번은 지우려고 더 그려요)
+        var anyFx = false
+        for (slot in slots.values) if (slot.engine.particles.isNotEmpty()) anyFx = true
+        if ((anyFx && frameCount % 2 == 0L) || (!anyFx && effectsDirty)) {
+            effects?.invalidate()
+            effectsDirty = anyFx
+        }
         for (slot in slots.values) {
             placePetWindow(slot)
-            slot.view.invalidate()
+            slot.activeView.invalidate()
+            slot.retiring?.invalidate()
             if (slot.bubbleAdded) {
                 slot.bubble.tick(dt)
                 positionBubble(slot)
@@ -546,8 +604,8 @@ class PetService : Service() {
         if (chat > 0) f = minOf(f, chat - 2 * dp)
         val kb = keyboardTop()
         if (kb > 0) f = minOf(f, kb - 2 * dp)
-        // 키보드가 아무리 커도 펫이 지낼 공간은 남겨둬요
-        return f.coerceAtLeast(topF + 30 * u)
+        // 키보드가 아무리 커도 펫이 지낼 공간은 남겨둬요(단, 원래 바닥보다 아래로는 안 가요)
+        return f.coerceAtLeast(minOf(normalFloor, topF + 30 * u))
     }
 
     /** 키보드가 올라오고 내려갈 때 바닥을 부드럽게 따라 움직이고, 타이핑을 방해하지 않게 해요 */
@@ -566,7 +624,8 @@ class PetService : Service() {
             passThroughWait = 0f
             passThrough = typingElsewhere
             for (slot in slots.values) {
-                applyPassThrough(slot.params, slot.view)
+                applyPassThrough(slot.smallParams, slot.small)
+                applyPassThrough(slot.bigParams, slot.big)
                 if (slot.bubbleAdded) applyPassThrough(slot.bubbleParams, slot.bubble)
             }
             // 타이핑 중엔 효과 창을 숨겨요(투명한 창이 겹치면 터치가 막힐 수 있어서)
@@ -588,6 +647,9 @@ class PetService : Service() {
     // ── 말풍선 ──────────────────────────────────────────
 
     private fun showBubble(slot: Slot, size: Pair<Int, Int>) {
+        if (!slot.bubbleAdded || slot.bubbleParams.width != size.first || slot.bubbleParams.height != size.second) {
+            slot.bubbleHold = 8
+        }
         slot.bubbleParams.width = size.first
         slot.bubbleParams.height = size.second
         positionBubble(slot, force = true)
@@ -624,6 +686,12 @@ class PetService : Service() {
         var top = (e.centerY - clear - bh).roundToInt()
         val below = top < statusTop + margin
         if (below) top = (e.centerY + clear).roundToInt()
+        if (!force && slot.bubbleHold > 0) {
+            // 크기를 막 바꿨으면 잠깐 제자리에서 꼬리만 펫 쪽으로 돌려요
+            slot.bubbleHold--
+            slot.bubble.tailX = e.centerX - bp.x
+            return
+        }
         slot.bubble.tailOnTop = below
         slot.bubble.tailX = e.centerX - left
         if (force || left != bp.x || top != bp.y) {

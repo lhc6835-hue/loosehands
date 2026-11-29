@@ -191,7 +191,7 @@ class PetWorld(private val rnd: Random = Random.Default) {
         // 3) 혼자 자고 있으면 옆에 와서 같이 자요
         for (p in pets) if (p.autoSleepRemaining > 6f && rnd.nextFloat() < 0.04f) {
             val o = pets.filter { it !== p && it.isSocialAvailable && it.canMove() && ready(it, p) }.randomOrNull(rnd)
-            if (o != null) start(Social.SLEEP_TOGETHER, o, p, auto = true)
+            if (o != null && p.currentDuet == null) start(Social.SLEEP_TOGETHER, o, p, auto = true)
         }
 
         // 4) 가까이 지나가다 마주치면 인사
@@ -241,6 +241,8 @@ class PetWorld(private val rnd: Random = Random.Default) {
 
     private fun start(kind: Social, a: PetEngine, b: PetEngine, auto: Boolean, force: Boolean = false): Boolean {
         if (!a.canBeInterrupted || (kind.twoSided && !b.canBeInterrupted)) return false
+        // 저절로 시작하는 놀이는 이미 다른 놀이 중인 애를 끌어오지 않아요(한 번에 두 놀이가 꼬이지 않게)
+        if (!force && (a.currentDuet != null || (kind.twoSided && b.currentDuet != null))) return false
         val d = Duet(kind, a, b)
         d.dur = 9f + rnd.nextFloat() * 5f
         if (kind.approach && !a.planDuet(d, b, force)) return false
