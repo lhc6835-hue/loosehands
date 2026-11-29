@@ -94,6 +94,12 @@ class ChatActivity : Activity() {
         )
         setContentView(root)
         input.requestFocus()
+        // 펫들이 입력칸을 가리지 않게, 입력칸 윗선을 알려줘서 거기를 바닥으로 삼게 해요
+        card.viewTreeObserver.addOnGlobalLayoutListener {
+            val loc = IntArray(2)
+            card.getLocationOnScreen(loc)
+            if (card.height > 0) PetService.chatObstacleTop = loc[1]
+        }
     }
 
     /** 펫 여러 마리 중 누구한테 말 거는지 */
@@ -148,7 +154,24 @@ class ChatActivity : Activity() {
         }
     }
 
+    override fun onPause() {
+        super.onPause()
+        if (isFinishing) PetService.chatObstacleTop = -1
+    }
+
+    override fun onStop() {
+        super.onStop()
+        PetService.chatObstacleTop = -1
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 다시 보이면 레이아웃 리스너가 윗선을 다시 알려줘요
+        window.decorView.requestLayout()
+    }
+
     override fun finish() {
+        PetService.chatObstacleTop = -1
         super.finish()
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)

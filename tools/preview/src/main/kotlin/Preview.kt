@@ -20,6 +20,7 @@ import kotlin.random.Random
 private val COLORS = arrayOf(Color(0xD97656), Color(0xBC664A), Color(0x8A8A8A), Color(0x5E5E5E), Color(0x131313))
 
 fun main(args: Array<String>) {
+    if (args.getOrNull(1) == "keyboard") return keyboardDemo(File(args[0]).apply { mkdirs() })
     val out = File(args.getOrElse(0) { "preview-frames" }).apply { mkdirs() }
     val W = 540
     val H = 960
@@ -96,6 +97,56 @@ fun main(args: Array<String>) {
         g.color = Color(0x8A6F62)
         g.font = Font("SansSerif", Font.PLAIN, 18)
         g.drawString(label, 16, 28)
+        g.dispose()
+        ImageIO.write(img, "png", File(out, "f_%04d.png".format(frame)))
+        frame++
+        t += dt
+    }
+    println("frames: $frame")
+}
+
+/** 키보드가 올라왔다 내려갈 때 바닥이 따라 움직이는 모습 */
+private fun keyboardDemo(out: File) {
+    val W = 540
+    val H = 960
+    val top = 40f
+    val normalFloor = H - 30f
+    val kbTop = H - 380f
+    val world = PetWorld(Random(5))
+    val pets = listOf("클로드", "모모", "코코").mapIndexed { i, n -> PetEngine(Random(20 + i)).apply { unit = 11f; name = n } }
+    val pals = listOf(PetPalette.ORIGINAL, 0xFF5AA9E6.toInt(), 0xFFE9C24A.toInt()).map { PetPalette(it) }
+    pets.forEach { world.add(it) }
+    var floor = normalFloor
+    world.setScreen(W.toFloat(), top, floor)
+    pets[1].command(listOf(PetCommand("move_to", x = 1f, y = 0.8f)))
+    pets[2].command(listOf(PetCommand("move_to", x = 0.2f, y = 1f)))
+    val dt = 1f / 30f
+    var t = 0f
+    var frame = 0
+    while (t < 14f) {
+        val kbVisible = t in 5f..10.5f
+        val target = if (kbVisible) kbTop - 2f else normalFloor
+        if (kotlin.math.abs(target - floor) > 0.5f) {
+            floor += (target - floor) * kotlin.math.min(1f, dt * 12f)
+            world.setScreen(W.toFloat(), top, floor)
+        }
+        world.update(dt)
+        val img = BufferedImage(W, H, BufferedImage.TYPE_INT_RGB)
+        val g = img.createGraphics()
+        g.color = Color(0xFAF8F6)
+        g.fillRect(0, 0, W, H)
+        // 키보드(위에서 아래로 슬라이드)
+        val kbY = if (kbVisible) kbTop + (H - kbTop) * kotlin.math.max(0f, 1f - (t - 5f) * 5f) else kbTop + (H - kbTop) * kotlin.math.min(1f, (t - 10.5f).coerceAtLeast(0f) * 5f)
+        if (t >= 5f) {
+            g.color = Color(0xD7DCE2)
+            g.fillRect(0, kbY.toInt(), W, H - kbY.toInt())
+            g.color = Color(0xFFFFFF)
+            for (r in 0 until 4) for (c in 0 until 10) g.fillRoundRect(8 + c * 53, kbY.toInt() + 20 + r * 82, 46, 68, 10, 10)
+        }
+        for ((i, p) in pets.withIndex()) draw(g, p, pals[i])
+        g.color = Color(0x8A6F62)
+        g.font = Font("SansSerif", Font.PLAIN, 18)
+        g.drawString(if (kbVisible) "키보드가 올라오면 바닥도 같이 올라가요" else "키보드 없음", 16, 28)
         g.dispose()
         ImageIO.write(img, "png", File(out, "f_%04d.png".format(frame)))
         frame++

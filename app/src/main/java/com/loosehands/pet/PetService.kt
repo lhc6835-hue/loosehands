@@ -19,6 +19,7 @@ import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Choreographer
 import android.view.Gravity
+import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import com.loosehands.pet.engine.PetEngine
@@ -48,6 +49,10 @@ class PetService : Service() {
         @Volatile
         var isRunning = false
             private set
+
+        /** 펫과 대화하는 입력창 윗선(화면 y). 창이 없으면 -1. 대화창이 직접 알려줘요. */
+        @Volatile
+        var chatObstacleTop = -1
 
         fun start(ctx: Context) {
             ctx.startForegroundService(Intent(ctx, PetService::class.java).setAction(ACTION_START))
@@ -104,6 +109,16 @@ class PetService : Service() {
     private var u = 12f
     private var screenW = 1080
     private var statusTop = 0
+    private var topF = 0f
+    /** 키보드가 없을 때의 바닥 */
+    private var normalFloor = 0f
+    /** 지금 바닥(키보드가 올라오면 부드럽게 따라 올라가요) */
+    private var floorNow = 0f
+    /** 다른 앱 키보드 윗선(화면 y). 없으면 -1 */
+    private var imeTop = -1
+    private var passThrough = false
+    private var passThroughWait = 0f
+    private var probe: View? = null
     private var lastFrame = 0L
     private var screenOn = true
     private var frameScheduled = false
@@ -129,6 +144,7 @@ class PetService : Service() {
         u = prefs.sizeDp * dp
         updateScreen()
         syncPets()
+        addImeProbe()
         registerReceiver(screenReceiver, IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_SCREEN_ON)
@@ -157,6 +173,8 @@ class PetService : Service() {
         try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
         for (slot in slots.values) removeSlotWindows(slot)
         slots.clear()
+        probe?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+        probe = null
         super.onDestroy()
     }
 
@@ -273,6 +291,10 @@ class PetService : Service() {
     @SuppressLint("ClickableViewAccessibility")
     private fun addSlotWindows(slot: Slot) {
         placePetWindow(slot, force = true)
+        if (passThrough) {
+            slot.params.flags = slot.params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            slot.params.alpha = 0.8f
+        }
         val gesture = PetGesture(slot.engine) { openChat(slot.spec.id) }
         slot.view.setOnTouchListener { _, e -> gesture.onTouch(e.actionMasked, e.rawX, e.rawY, e.eventTime) }
         wm.addView(slot.view, slot.params)
@@ -297,7 +319,7 @@ class PetService : Service() {
             val st = m.windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars())
             top = st.top
             bottomInset = ins.bottom
-            world.setScreen(screenW.toFloat(), top + 8 * dp, (h - bottomInset).toFloat() - 6 * dp)
+            normalFloor = (h - bottomInset).toFloat() - 6 * dp
         } else {
             val dm = DisplayMetrics()
             @Suppress("DEPRECATION")
@@ -305,9 +327,12 @@ class PetService : Service() {
             screenW = dm.widthPixels
             top = dimen("status_bar_height")
             bottomInset = dimen("navigation_bar_height")
-            world.setScreen(screenW.toFloat(), top + 8 * dp, (dm.heightPixels - bottomInset).toFloat() - 6 * dp)
+            normalFloor = (dm.heightPixels - bottomInset).toFloat() - 6 * dp
         }
         statusTop = top
+        topF = top + 8 * dp
+        floorNow = targetFloor()
+        world.setScreen(screenW.toFloat(), topF, floorNow)
     }
 
     @SuppressLint("DiscouragedApi", "InternalInsetResource")
@@ -321,10 +346,13 @@ class PetService : Service() {
         val e = slot.engine
         val wx = (e.centerX - WIN_W / 2 * u).roundToInt()
         val wy = (e.centerY - WIN_H / 2 * u).roundToInt()
+        // 창이 바닥선 아래(키보드, 내비게이션 바)로는 내려가지 않게 잘라요
+        val wh = (WIN_H * u).roundToInt().coerceAtMost((floorNow + 1.5f * u - wy).roundToInt()).coerceAtLeast(1)
         val p = slot.params
-        if (force || wx != p.x || wy != p.y) {
+        if (force || wx != p.x || wy != p.y || wh != p.height) {
             p.x = wx
             p.y = wy
+            p.height = wh
             if (!force) wm.updateViewLayout(slot.view, p)
         }
         slot.view.originX = wx.toFloat()
@@ -344,6 +372,7 @@ class PetService : Service() {
         if (!isRunning || slots.isEmpty()) return
         val dt = if (lastFrame == 0L) 1f / 60f else (t - lastFrame) / 1e9f
         lastFrame = t
+        followKeyboard(dt)
         world.update(dt)
         for (slot in slots.values) {
             placePetWindow(slot)
@@ -357,6 +386,92 @@ class PetService : Service() {
         if (screenOn) scheduleFrame()
     }
 
+    // ── 키보드 ──────────────────────────────────────────
+
+    /**
+     * 키보드가 어디까지 올라왔는지 알아내는 투명한 1px 창.
+     * 화면 높이만큼 길게 띄워두면, 키보드가 올라올 때 시스템이 이 창에 키보드 영역(insets)을 알려주거나
+     * 창 높이를 줄여요. 그걸로 키보드 윗선을 계산해요. 터치는 전부 통과해요.
+     */
+    private fun addImeProbe() {
+        val v = View(this)
+        val lp = WindowManager.LayoutParams(
+            1, WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+            alpha = 0f
+        }
+        v.setOnApplyWindowInsetsListener { view, insets ->
+            if (Build.VERSION.SDK_INT >= 30) {
+                val visible = insets.isVisible(WindowInsets.Type.ime())
+                val bottom = insets.getInsets(WindowInsets.Type.ime()).bottom
+                imeTop = if (visible && bottom > 0) windowBottom(view) - bottom else -1
+            }
+            insets
+        }
+        v.viewTreeObserver.addOnGlobalLayoutListener {
+            // 옛날 방식: 키보드 때문에 창이 짧아졌으면 그 아랫선이 키보드 윗선이에요
+            if (Build.VERSION.SDK_INT < 30) {
+                val b = windowBottom(v)
+                imeTop = if (b < normalFloor - 80 * dp) b else -1
+            }
+        }
+        try {
+            wm.addView(v, lp)
+            probe = v
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun windowBottom(v: View): Int {
+        val loc = IntArray(2)
+        v.getLocationOnScreen(loc)
+        return loc[1] + v.height
+    }
+
+    private fun targetFloor(): Float {
+        var f = normalFloor
+        val chat = chatObstacleTop
+        if (chat > 0) f = minOf(f, chat - 2 * dp)
+        if (imeTop > 0) f = minOf(f, imeTop - 2 * dp)
+        // 키보드가 아무리 커도 펫이 지낼 공간은 남겨둬요
+        return f.coerceAtLeast(topF + 30 * u)
+    }
+
+    /** 키보드가 올라오고 내려갈 때 바닥을 부드럽게 따라 움직이고, 타이핑을 방해하지 않게 해요 */
+    private fun followKeyboard(dt: Float) {
+        val target = targetFloor()
+        if (kotlin.math.abs(target - floorNow) > 0.5f) {
+            floorNow += (target - floorNow) * kotlin.math.min(1f, dt * 12f)
+            if (kotlin.math.abs(target - floorNow) <= 0.5f) floorNow = target
+            world.setScreen(screenW.toFloat(), topF, floorNow)
+        }
+        // 다른 앱에서 타이핑 중이면 펫을 살짝 투명하게 하고 터치는 통과시켜요
+        val typingElsewhere = imeTop > 0 && chatObstacleTop < 0
+        // 키보드가 올라오고 내려가는 중엔 잠깐 기다렸다가 바꿔요(깜빡임 방지)
+        passThroughWait = if (typingElsewhere != passThrough) passThroughWait + dt else 0f
+        if (passThroughWait > 0.25f) {
+            passThroughWait = 0f
+            passThrough = typingElsewhere
+            for (slot in slots.values) {
+                applyPassThrough(slot.params, slot.view)
+                if (slot.bubbleAdded) applyPassThrough(slot.bubbleParams, slot.bubble)
+            }
+        }
+    }
+
+    private fun applyPassThrough(p: WindowManager.LayoutParams, v: View) {
+        p.flags = if (passThrough) p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        else p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        // 안드로이드 12부터는 0.8보다 진한 창은 터치를 통과시켜주지 않아서 살짝 투명하게 해요
+        p.alpha = if (passThrough) 0.8f else 1f
+        try { wm.updateViewLayout(v, p) } catch (_: Exception) {}
+    }
+
     // ── 말풍선 ──────────────────────────────────────────
 
     private fun showBubble(slot: Slot, size: Pair<Int, Int>) {
@@ -364,6 +479,13 @@ class PetService : Service() {
         slot.bubbleParams.height = size.second
         positionBubble(slot, force = true)
         if (!slot.bubbleAdded) {
+            if (passThrough) {
+                slot.bubbleParams.flags = slot.bubbleParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                slot.bubbleParams.alpha = 0.8f
+            } else {
+                slot.bubbleParams.flags = slot.bubbleParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+                slot.bubbleParams.alpha = 1f
+            }
             wm.addView(slot.bubble, slot.bubbleParams)
             slot.bubbleAdded = true
         } else {
