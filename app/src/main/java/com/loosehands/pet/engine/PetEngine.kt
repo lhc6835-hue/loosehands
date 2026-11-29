@@ -42,6 +42,8 @@ class PetEngine(private val rnd: Random = Random.Default) {
     internal var onPlay: ((PetEngine, String?, String?) -> Unit)? = null
     internal var onGather: ((PetEngine) -> Unit)? = null
     internal var friendsNote: (() -> String)? = null
+    internal var onBall: ((PetEngine) -> Unit)? = null
+    internal var toyNote: (() -> String)? = null
 
     // ── 화면 ────────────────────────────────────────────
     var unit = 12f
@@ -143,12 +145,19 @@ class PetEngine(private val rnd: Random = Random.Default) {
     val autoSleepRemaining get() = (current as? Sleep)?.takeIf { it.autonomous }?.remaining ?: 0f
     val currentDuet get() = (current as? SocialAct)?.duet
     val canBeInterrupted get() = !dragging && current?.interruptible != false
+    val isPlayingBall get() = current is PlayBall
+    /** 공놀이에 끼어들 수 있는 상태(혼자 놀거나 자고 있을 때) */
+    fun canPlayBall(): Boolean {
+        if (dragging || thinking || free || queue.isNotEmpty() || !canMove()) return false
+        val c = current ?: return true
+        return c.autonomous && c.interruptible && c !is SocialAct && c !is PlayBall
+    }
     /** 혼자 놀고 있어서 친구랑 놀 수 있는 상태 */
     val isSocialAvailable: Boolean
         get() {
             if (dragging || thinking || free || queue.isNotEmpty()) return false
             val c = current ?: return true
-            return c.autonomous && c.interruptible && c !is SocialAct && c !is Sleep
+            return c.autonomous && c.interruptible && c !is SocialAct && c !is Sleep && c !is PlayBall
         }
 
     // ─────────────────────────────────────────────────────
@@ -344,7 +353,9 @@ class PetEngine(private val rnd: Random = Random.Default) {
         }
         val social = (current as? SocialAct)?.let { ", 지금 ${withJosa(it.partnerName)} ${it.duet.kind.label} 하는 중" } ?: ""
         val friends = friendsNote?.invoke()?.takeIf { it.isNotEmpty() }?.let { " / 친구들: $it" } ?: ""
-        return "%s에 있음 (x=%.2f y=%.2f), %s%s%s".format(where, fx, fy, mode, social, friends)
+        val toy = toyNote?.invoke()?.takeIf { it.isNotEmpty() }?.let { " / $it" } ?: ""
+        val playing = if (current is PlayBall) ", 지금 공놀이 하는 중" else ""
+        return "%s에 있음 (x=%.2f y=%.2f), %s%s%s%s%s".format(where, fx, fy, mode, social, playing, friends, toy)
     }
 
     // ─────────────────────────────────────────────────────
@@ -583,6 +594,32 @@ class PetEngine(private val rnd: Random = Random.Default) {
         return true
     }
 
+    /** 공놀이 시작(공을 쫓아가요) */
+    internal fun startBall(b: Ball, kickFirst: Boolean = false) {
+        wakeIfSleeping()
+        current?.end()
+        queue.clear()
+        current = PlayBall(b, kickFirst).also { it.autonomous = true }
+        lastAutoWasIdle = false
+    }
+
+    /** 공을 머리 위에 이고 있을 때 공 가운데 위치 */
+    internal fun holdPoint(r: Float, out: FloatArray) {
+        val a = Math.toRadians(angle.value.toDouble())
+        val h = (pose.height * sy.value - bob) * unit + r * 0.9f
+        out[0] = x + sin(a).toFloat() * h
+        out[1] = y - cos(a).toFloat() * h
+    }
+
+    /** 날아온 공에 맞았을 때 */
+    internal fun bonk() {
+        if (free || dragging) return
+        sy.value = 0.8f
+        sx.value = 1.2f
+        flashEyes(Eyes.TALL, 0.35f)
+        if (rnd.nextFloat() < 0.4f) spawnBang()
+    }
+
     /** 친구와 같이 놀기 시작 */
     internal fun startSocial(d: Duet, role: Int, auto: Boolean) {
         current?.end()
@@ -687,6 +724,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
             "greet" -> listOf(Hop(count = 1, height = 5f, happy = true))
             "play" -> listOf(Request { onPlay?.invoke(this, c.game, c.with) ?: shrug() })
             "gather" -> listOf(Request { onGather?.invoke(this) ?: shrug() })
+            "ball" -> listOf(Request { onBall?.invoke(this) ?: shrug() })
             "stay" -> { roaming = false; emptyList() }
             "roam" -> { roaming = true; wanderLockUntil = 0f; emptyList() }
             else -> emptyList()
@@ -1494,6 +1532,195 @@ class PetEngine(private val rnd: Random = Random.Default) {
         }
     }
 
+    /**
+     * 공놀이: 공이 떨어질 바닥 자리로 달려가서 뻥 차거나(드리블), 머리에 이고 가져와서 툭 던져줘요.
+     * 벽이나 천장에 있었으면 타고 내려와요. 사용자가 공을 잡고 있으면 눈 동그랗게 하고 쳐다봐요.
+     */
+    inner class PlayBall(private val ball: Ball, private val kickFirst: Boolean = false) : Activity() {
+        private var phase = 0 // 0 알아채기, 1 쫓기, 2 차기, 3 가져오기, 4 던져주기, 5 뿌듯
+        private var pt = 0f
+        private val mover = Mover()
+        private var kicks = 0
+        private val maxKicks = 2 + rnd.nextInt(4)
+        private var carryTo = 0f
+        private var kicked = false
+        private var watchT = 0f
+        private var chaseT = 0f
+
+        /** 차느라 살짝 뛰어올랐을 땐 끊지 않아요 */
+        override val interruptible: Boolean get() = !mover.inCorner && !free && phase != 2
+
+        private fun enter(p: Int) {
+            phase = p
+            pt = 0f
+            kicked = false
+        }
+
+        override fun start() {
+            tiltPivot = 4f
+            shadow = 1f
+            lift = 0f
+            flashEyes(Eyes.TALL, 0.4f)
+            sy.value = 1.15f
+            sx.value = 0.9f
+            if (kickFirst) enter(1)
+        }
+
+        /** 지금 면에서 공 쪽 방향 */
+        private fun towardBall(): Int {
+            val a = Math.toRadians(angle.value.toDouble())
+            val p = (ball.x - centerX) * cos(a).toFloat() + (ball.y - centerY) * sin(a).toFloat()
+            return if (p >= 0f) 1 else -1
+        }
+
+        override fun step(dt: Float): Boolean {
+            pt += dt
+            if (ball.gone) return true
+            val holder = ball.held
+            // 다른 애가 먼저 가져갔으면 아쉽지만 그만
+            if (holder != null && holder !== this@PetEngine) return true
+            if (mover.inCorner) {
+                mover.step(0, 0f, dt, true)
+                return false
+            }
+            if (ball.grabbed) {
+                // 사용자가 공을 잡고 있으면 쳐다보면서 던져주길 기다려요
+                watchT += dt
+                val d = towardBall()
+                if (d != facing) turn(d)
+                pose = Sprites.THREE_Q
+                eyes = if (watchT < 0.6f) Eyes.TALL else Eyes.OPEN
+                bob = 0f
+                lift = 0f
+                return watchT > 10f
+            }
+            watchT = 0f
+            when (phase) {
+                0 -> {
+                    val d = towardBall()
+                    if (d != facing) turn(d)
+                    pose = Sprites.FRONT_CROUCH
+                    eyes = Eyes.TALL
+                    if (pt > 0.3f) enter(1)
+                }
+                1 -> {
+                    chaseT += dt
+                    if (chaseT > 20f) return true
+                    val onFloor = surface == FLOOR && !free
+                    // 발밑이든 머리 높이든 닿는 데 오면 차요(머리 위에서 계속 튀기만 하지 않게)
+                    val ballLow = ball.y > floorY - (pose.height + Ball.RADIUS + 1.5f) * unit
+                    if (onFloor && ballLow && abs(ball.x - x) < 5f * unit) {
+                        if (kicks >= maxKicks) {
+                            flashEyes(Eyes.HAPPY, 0.6f)
+                            return true
+                        }
+                        if (kicks >= 1 && rnd.nextFloat() < 0.35f) enter(3) else enter(2)
+                        return false
+                    }
+                    // 공이 떨어질 바닥 자리로 달려가요(벽이나 천장이면 타고 내려와요)
+                    val tx = (ball.x - margin).coerceIn(0f, len(FLOOR))
+                    val d = if (onFloor) tx - s else delta(ppos(), perimeterPos(FLOOR, tx))
+                    if (abs(d) > unit * 0.6f) {
+                        // 목표를 지나치지 않게(벽 끝을 넘으면 모서리를 타버려요) 남은 거리만큼만
+                        mover.step(if (d > 0f) 1 else -1, min(22f * unit, abs(d) / max(dt, 1e-3f)), dt, true)
+                    } else {
+                        // 공 바로 밑에서 공이 내려오길 기다려요
+                        pose = Sprites.FRONT
+                        bob = 0f
+                    }
+                    eyes = Eyes.HAPPY
+                }
+                2 -> {
+                    // 뻥!
+                    if (pt <= dt * 1.5f) {
+                        val d = towardBall()
+                        if (d != facing) turn(d)
+                        sx.value = 1.15f
+                        sy.value = 0.85f
+                    }
+                    pose = if (pt < 0.1f) Sprites.FRONT_CROUCH else Sprites.ARMS_UP
+                    eyes = Eyes.HAPPY
+                    val p = (pt / 0.3f).coerceIn(0f, 1f)
+                    lift = 2.5f * unit * sin(PI.toFloat() * p)
+                    if (!kicked && pt >= 0.12f) {
+                        kicked = true
+                        kicks++
+                        ball.vx = facing * rnd.range(18f, 42f) * unit
+                        ball.vy = -rnd.range(30f, 55f) * unit
+                        ball.held = null
+                        ball.kicks++
+                        ball.lastKicker = this@PetEngine
+                        particles.add(Particle(ball.x, ball.y, 0f, -unit * 3f, 0.5f, Particle.STAR))
+                    }
+                    if (pt > 0.32f) {
+                        lift = 0f
+                        sy.value = 0.85f
+                        enter(1)
+                    }
+                }
+                3 -> {
+                    // 머리에 이고 가져오기
+                    if (ball.held !== this@PetEngine) {
+                        if (abs(ball.x - x) > 7f * unit || ball.y < floorY - 10f * unit) {
+                            enter(1)
+                            return false
+                        }
+                        ball.held = this@PetEngine
+                        ball.vx = 0f
+                        ball.vy = 0f
+                        carryTo = len(FLOOR) * rnd.range(0.3f, 0.7f)
+                        flashEyes(Eyes.HAPPY, 0.5f)
+                        sy.value = 0.85f
+                    }
+                    val d = carryTo - s
+                    if (abs(d) > unit && pt < 8f) {
+                        mover.step(if (d > 0f) 1 else -1, min(12f * unit, abs(d) / max(dt, 1e-3f)), dt, false)
+                    } else {
+                        enter(4)
+                    }
+                    eyes = Eyes.HAPPY
+                }
+                4 -> {
+                    // 영차 던져주기
+                    pose = Sprites.ARMS_UP
+                    eyes = Eyes.HAPPY
+                    bob = 0f
+                    if (pt > 0.35f && ball.held === this@PetEngine) {
+                        ball.held = null
+                        ball.vx = rnd.range(-14f, 14f) * unit
+                        ball.vy = -45f * unit
+                        ball.kicks++
+                        ball.lastKicker = this@PetEngine
+                        sy.value = 1.2f
+                        sx.value = 0.85f
+                        spawnHeart()
+                    }
+                    if (pt > 0.7f) enter(5)
+                }
+                5 -> {
+                    pose = Sprites.FRONT
+                    eyes = Eyes.HAPPY
+                    val d = towardBall()
+                    if (d != facing) turn(d)
+                    if (pt > 1.0f) return true
+                }
+            }
+            return false
+        }
+
+        override fun end() {
+            // 이고 있던 공은 그 자리에 톡 떨어뜨려요
+            if (ball.held === this@PetEngine) {
+                ball.held = null
+                ball.vx = 0f
+                ball.vy = -8f * unit
+            }
+            mover.finish()
+            lift = 0f
+            bob = 0f
+        }
+    }
+
     /** 바깥(세상)에 부탁 하나 하고 바로 끝 */
     inner class Request(private val f: () -> Unit) : Activity() {
         override fun step(dt: Float): Boolean {
@@ -1736,7 +1963,9 @@ class PetEngine(private val rnd: Random = Random.Default) {
             }
             val far = abs(d) > screenW * 0.5f
             val maxV = (if (far) 22f else 11f) * unit
-            mover.step(if (d > 0f) 1 else -1, min(maxV, abs(d) * 5f + unit * 2f), dt, far)
+            // 남은 거리보다 더 가지 않게(벽 끝 자리면 지나쳐서 모서리를 타버려요)
+            val v = min(min(maxV, abs(d) * 5f + unit * 2f), abs(d) / max(dt, 1e-3f))
+            mover.step(if (d > 0f) 1 else -1, v, dt, far)
             return false
         }
 

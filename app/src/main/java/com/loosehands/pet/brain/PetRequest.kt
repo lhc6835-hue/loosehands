@@ -71,6 +71,7 @@ object PetRequest {
   chase 술래잡기(네가 술래), follow 졸졸 따라오게 하기(네가 앞장), stack 탑 쌓기(네가 친구 머리 위에 올라타),
   prank 몰래 다가가서 놀래키기, sleep_together 같이 낮잠
 - "다들 모여", "친구들 불러" 하면 gather.
+- "공놀이 하자", "공 차봐" 하면 ball. [상태]에 장난감 공 위치가 나와. 사용자가 공을 던지면 너희는 알아서 쫓아가.
 - 친구가 없는데 친구랑 놀라고 하면 play는 쓰지 말고 혼자라서 아쉽다고 짧게 말해.
 
 actions 종류 (안 쓰는 필드는 null)
@@ -90,6 +91,7 @@ actions 종류 (안 쓰는 필드는 null)
 - roam: 다시 자유롭게 돌아다니기.
 - play: 친구랑 놀기. game, with 사용.
 - gather: 친구들을 내 옆으로 부르기.
+- ball: 장난감 공을 꺼내서 뻥 차기(친구들도 쫓아와).
 """.trim()
 
     private val nullableNumber = mapOf("anyOf" to listOf(mapOf("type" to "number"), mapOf("type" to "null")))
@@ -111,7 +113,7 @@ actions 종류 (안 쓰는 필드는 null)
                                     "enum" to listOf(
                                         "move_to", "move_by", "hop", "dance", "greet", "look_around",
                                         "tinker", "sleep", "wake_up", "hide", "drop", "surprised", "stay", "roam",
-                                "play", "gather",
+                                "play", "gather", "ball",
                                     ),
                                 ),
                                 "x" to nullableNumber,

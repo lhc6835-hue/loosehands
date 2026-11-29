@@ -2,6 +2,7 @@ package com.loosehands.pet
 
 import android.graphics.Canvas
 import android.graphics.Paint
+import com.loosehands.pet.engine.Ball
 import com.loosehands.pet.engine.Cell
 import com.loosehands.pet.engine.Particle
 import com.loosehands.pet.engine.PetEngine
@@ -36,6 +37,59 @@ object PetPainter {
     private val GLYPH_QUESTION = listOf("OOO", "..O", ".O.", "...", ".O.")
 
     private val defaultPalette = PetPalette(PetPalette.ORIGINAL)
+
+    // 공: R 빨강, W 흰 줄무늬, D 그늘
+    private val BALL = listOf(
+        "..RRRR..",
+        ".RRRRRR.",
+        "RWRRRRRR",
+        "RWWRRRRR",
+        "RRWWWRRR",
+        "RRRRWWWR",
+        ".RRRRRWD",
+        "..DDDD..",
+    )
+    private val ballRed = solid(0xFFE5484D.toInt())
+    private val ballWhite = solid(0xFFFFF3E6.toInt())
+    private val ballShade = solid(0xFFB8333A.toInt())
+    private val ballShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF000000.toInt() }
+
+    /** 장난감 공. floorY를 주면 바닥 가까이 있을 때 그림자도 그려요 */
+    fun drawBall(c: Canvas, b: Ball, unit: Float, ox: Float, oy: Float, floorY: Float = Float.NaN) {
+        val r = Ball.RADIUS * unit
+        val x = b.x - ox
+        val y = b.y - oy
+        if (!floorY.isNaN()) {
+            val gap = floorY - (b.y + r)
+            if (gap < unit * 3f) {
+                val k = (1f - gap / (unit * 3f)).coerceIn(0f, 1f)
+                ballShadow.alpha = (40 * k).toInt()
+                c.drawOval(x - r * 0.9f, floorY - oy - unit * 0.35f, x + r * 0.9f, floorY - oy + unit * 0.35f, ballShadow)
+            }
+        }
+        c.save()
+        // 튕길 때 바닥 쪽으로 납작해져요
+        c.scale(2f - b.squash, b.squash, x, y + r)
+        c.rotate(b.spin, x, y)
+        val cell = r * 2f / 8f
+        val left = x - r
+        val top = y - r
+        for (row in BALL.indices) {
+            val line = BALL[row]
+            for (col in line.indices) {
+                val p = when (line[col]) {
+                    'R' -> ballRed
+                    'W' -> ballWhite
+                    'D' -> ballShade
+                    else -> continue
+                }
+                val l = left + col * cell
+                val t = top + row * cell
+                c.drawRect(l, t, l + cell + 0.6f, t + cell + 0.6f, p)
+            }
+        }
+        c.restore()
+    }
 
     /** 펫과 효과를 한 캔버스에 다 그려요(설정 화면 미리보기용). (ox, oy)는 캔버스 왼쪽 위의 화면 위치. */
     fun draw(c: Canvas, e: PetEngine, ox: Float, oy: Float, palette: PetPalette = defaultPalette) {

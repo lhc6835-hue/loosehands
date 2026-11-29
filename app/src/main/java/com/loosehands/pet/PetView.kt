@@ -40,6 +40,8 @@ class PreviewPetView(context: Context, private val unitPx: Float) : View(context
     private var last = 0L
     private var running = false
     private var gesture: PetGesture? = null
+    private var ballGesture: BallGesture? = null
+    private var wantBall = true
 
     private val tick = object : Runnable {
         override fun run() {
@@ -76,7 +78,24 @@ class PreviewPetView(context: Context, private val unitPx: Float) : View(context
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        world.unit = unitPx
         world.setScreen(w.toFloat(), unitPx * 1.5f, h - unitPx * 1.5f)
+        setBallOut(wantBall)
+    }
+
+    /** 미리보기에도 공을 꺼내두거나 치워요 */
+    fun setBallOut(out: Boolean) {
+        wantBall = out
+        if (width == 0) return
+        if (out && world.ball == null) world.spawnBall(width * 0.5f, height - unitPx * 4f)
+        if (!out) world.removeBall()
+        invalidate()
+    }
+
+    /** 위에서 공을 던져 넣어요 */
+    fun throwBall() {
+        if (width == 0) return
+        world.throwBallIn()
     }
 
     override fun onAttachedToWindow() {
@@ -94,6 +113,22 @@ class PreviewPetView(context: Context, private val unitPx: Float) : View(context
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            // 공을 눌렀으면 공부터
+            val b = world.ball
+            if (b != null && hypot(event.x - b.x, event.y - b.y) < unitPx * 4.5f) {
+                ballGesture = BallGesture(world)
+                gesture = null
+                parent?.requestDisallowInterceptTouchEvent(true)
+            } else {
+                ballGesture = null
+            }
+        }
+        ballGesture?.let { bg ->
+            bg.onTouch(event.actionMasked, event.x, event.y, event.eventTime)
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) ballGesture = null
+            return true
+        }
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             // 제일 가까운 펫을 잡고, 근처에 펫이 없으면 스크롤에 양보해요
             val e = members.values.map { it.first }
                 .minByOrNull { hypot(event.x - it.centerX, event.y - it.centerY) }
@@ -110,6 +145,7 @@ class PreviewPetView(context: Context, private val unitPx: Float) : View(context
 
     override fun onDraw(canvas: Canvas) {
         for ((e, pal) in members.values) PetPainter.draw(canvas, e, 0f, 0f, pal)
+        world.ball?.let { PetPainter.drawBall(canvas, it, unitPx, 0f, 0f, height - unitPx * 1.5f) }
     }
 }
 

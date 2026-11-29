@@ -69,6 +69,7 @@ class MainActivity : Activity() {
             }
         }
         preview.setPets(specs)
+        preview.setBallOut(prefs.ballOut)
         col.addView(preview, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(190)))
 
         col.addView(text("클로드 펫", 26f, ink, bold = true).apply { setPadding(0, px(16), 0, 0) })
@@ -105,8 +106,31 @@ class MainActivity : Activity() {
         })
         renderPets()
 
-        // 4. 대화와 크기
-        val c4 = card(col, "4. 대화 모델과 크기")
+        // 4. 장난감
+        val c5 = card(col, "4. 장난감")
+        c5.addView(text("공을 잡아서 휙 던지면 펫들이 우르르 쫓아가서 차거나 머리에 이고 가져와요. 톡 누르면 통 튀어요. 알림의 '공 던지기'나 \"공놀이 하자\"라고 말해도 돼요.", 13f, soft))
+        val ballSwitch = android.widget.Switch(this).apply {
+            text = "화면에 공 꺼내두기"
+            setTextColor(ink)
+            isChecked = prefs.ballOut
+            setPadding(0, px(8), 0, 0)
+            setOnCheckedChangeListener { _, on ->
+                prefs.ballOut = on
+                preview.setBallOut(on)
+                PetService.reload(this@MainActivity)
+            }
+        }
+        c5.addView(ballSwitch, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        c5.addView(outlineButton("공 던지기") {
+            if (!prefs.ballOut) ballSwitch.isChecked = true
+            preview.throwBall()
+            PetService.throwBall(this)
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = px(8)
+        })
+
+        // 5. 대화와 크기
+        val c4 = card(col, "5. 대화 모델과 크기")
         modelGroup = RadioGroup(this)
         for (m in Prefs.MODELS) {
             modelGroup.addView(RadioButton(this).apply {

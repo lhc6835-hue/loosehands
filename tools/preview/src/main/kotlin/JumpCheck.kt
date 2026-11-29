@@ -16,11 +16,13 @@ fun main() {
     val names = listOf("a", "b", "c", "d", "e")
     val pets = names.mapIndexed { i, n -> PetEngine(Random(seed * 100 + i)).apply { unit = 12f; name = n } }
     pets.forEach { world.add(it) }
+    world.unit = 12f
     val W = 1080f
     val top = 100f
     val normalFloor = 2200f
     var floor = normalFloor
     world.setScreen(W, top, floor)
+    world.spawnBall(W / 2f, floor - 30f)
     val u = 12f
     val dt = 1f / 60f
     val bb = FloatArray(4)
@@ -34,6 +36,11 @@ fun main() {
     var dragPet: PetEngine? = null
     val replyAt = FloatArray(pets.size)
     var dragUntil = 0f
+    var ballDragUntil = -1f
+    val prevBall = FloatArray(2)
+    var hadBall = false
+    var ballJumps = 0
+    var ballTeleportMax = 0f
     var t = 0f
     val total = 600f
     while (t < total) {
@@ -80,6 +87,28 @@ fun main() {
                 dragPet = null
             }
         }
+        // 공: 가끔 잡아서 휘두르다 던지기, 톡 치기, 위에서 던져 넣기, 치웠다 다시 꺼내기, "공놀이 하자"
+        var ballEvent = false
+        if (ballDragUntil < 0f && rnd.nextFloat() < 0.006f) {
+            val b = world.ball
+            ballEvent = b == null
+            val r = rnd.nextFloat()
+            when {
+                b == null -> if (r < 0.5f) world.throwBallIn() else world.spawnBall(rnd.nextFloat() * W, floor - 30f)
+                r < 0.45f -> { world.grabBall(); ballDragUntil = t + 0.5f + rnd.nextFloat() * 1.5f }
+                r < 0.65f -> world.popBall()
+                r < 0.80f -> world.throwBallIn()
+                r < 0.88f -> world.removeBall()
+                else -> pets.random(rnd).command(listOf(PetCommand("ball")))
+            }
+        }
+        if (ballDragUntil >= 0f) {
+            if (t < ballDragUntil) world.moveBall(540f + 400f * kotlin.math.sin(t * 4f), 1100f + 600f * kotlin.math.cos(t * 2.7f))
+            else {
+                world.releaseBall((rnd.nextFloat() - 0.5f) * 3000f, (rnd.nextFloat() - 0.7f) * 2500f)
+                ballDragUntil = -1f
+            }
+        }
         // 20초마다 키보드 올렸다 내리기(앱처럼 바닥을 부드럽게 따라가요)
         val kb = (t % 20f) in 8f..14f
         val target = if (kb) 1300f else normalFloor
@@ -90,6 +119,22 @@ fun main() {
             world.setScreen(W, top, floor)
         }
         world.update(dt)
+        // 공도 순간이동하면 안 돼요(사용자가 들고 있을 때, 바닥이 움직일 때 빼고)
+        val b = world.ball
+        if (b != null) {
+            if (hadBall && !ballEvent && !b.grabbed && ballDragUntil < 0f && !floorMoving) {
+                val mv = hypot(b.x - prevBall[0], b.y - prevBall[1]) / u
+                // 실제 속도로 갈 수 있는 거리보다 1.5칸 넘게 더 가면 순간이동
+                val extra = mv - hypot(b.vx, b.vy) * dt / u
+                ballTeleportMax = maxOf(ballTeleportMax, extra)
+                if (extra > 1.5f) {
+                    ballJumps++
+                    if (samples.size < 25) samples.add("t=%.2f 공 move=%.1f칸 held=${b.held?.name} (%.0f,%.0f)→(%.0f,%.0f)".format(t, mv, prevBall[0], prevBall[1], b.x, b.y))
+                }
+            }
+            prevBall[0] = b.x; prevBall[1] = b.y
+            hadBall = true
+        } else hadBall = false
         for ((i, p) in pets.withIndex()) {
             if (p.activityName != lastAct[i]) {
                 lastAct[i] = p.activityName
@@ -116,6 +161,6 @@ fun main() {
         }
         t += dt
     }
-    println("10분, 60fps, 펫 ${pets.size}마리: 순간이동/급회전 ${jumps}번")
+    println("10분, 60fps, 펫 ${pets.size}마리: 순간이동/급회전 ${jumps}번, 공 순간이동 ${ballJumps}번(속도보다 더 간 최대 %.1f칸)".format(ballTeleportMax))
     samples.forEach { println("  $it") }
 }

@@ -23,6 +23,7 @@ private var showBounds = false
 
 fun main(args: Array<String>) {
     if (args.getOrNull(1) == "keyboard") return keyboardDemo(File(args[0]).apply { mkdirs() })
+    if (args.getOrNull(1) == "ball") return ballDemo(File(args[0]).apply { mkdirs() })
     showBounds = args.getOrNull(1) == "bounds"
     val out = File(args.getOrElse(0) { "preview-frames" }).apply { mkdirs() }
     val W = 540
@@ -107,6 +108,79 @@ fun main(args: Array<String>) {
         t += dt
     }
     println("frames: $frame")
+}
+
+/** 공놀이: 던지면 쫓아가서 차고, 머리에 이고 가져오고, 맞으면 깜짝 */
+private fun ballDemo(out: File) {
+    val W = 540
+    val H = 960
+    val top = 40f
+    val floor = H - 30f
+    val world = PetWorld(Random(21))
+    world.unit = 11f
+    val pets = listOf("클로드", "모모", "코코").mapIndexed { i, n -> PetEngine(Random(30 + i)).apply { unit = 11f; name = n } }
+    val pals = listOf(PetPalette.ORIGINAL, 0xFF5AA9E6.toInt(), 0xFFE9C24A.toInt()).map { PetPalette(it) }
+    pets.forEach { world.add(it) }
+    world.setScreen(W.toFloat(), top, floor)
+    pets[2].command(listOf(PetCommand("move_to", x = 1f, y = 0.5f)))
+    world.spawnBall(W * 0.5f, floor - 30f)
+    var label = "공이 있어요"
+    val dt = 1f / 30f
+    var t = 0f
+    var frame = 0
+    var dragFrom = -1f
+    while (t < 42f) {
+        when {
+            t in 3f..3.04f -> { label = "공을 잡으면 다들 쳐다보고…"; world.grabBall(); dragFrom = t }
+            t in 3f..4.2f -> { val k = (t - dragFrom) / 1.2f; world.moveBall(270f - 120f * k, 700f - 380f * k) }
+            t in 4.2f..4.24f -> { label = "휙 던지면 우르르 쫓아가요"; world.releaseBall(520f, -260f) }
+            t in 20f..20.04f -> { label = "위에서 던져 넣기"; world.throwBallIn() }
+            t in 31f..31.04f -> { label = "\"공놀이 하자\""; pets[0].command(listOf(PetCommand("ball"))) }
+        }
+        world.update(dt)
+        val img = BufferedImage(W, H, BufferedImage.TYPE_INT_RGB)
+        val g = img.createGraphics()
+        g.color = Color(0xFAF8F6)
+        g.fillRect(0, 0, W, H)
+        g.color = Color(0xE7E1DB)
+        g.stroke = BasicStroke(2f)
+        g.drawRect(0, top.toInt(), W - 1, (floor - top).toInt())
+        for ((i, p) in pets.withIndex()) draw(g, p, pals[i])
+        world.ball?.let { drawBall(g, it, 11f, floor) }
+        g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+        g.color = Color(0x8A6F62)
+        g.font = Font("SansSerif", Font.PLAIN, 18)
+        g.drawString(label, 16, 28)
+        g.dispose()
+        ImageIO.write(img, "png", File(out, "f_%04d.png".format(frame)))
+        frame++
+        t += dt
+    }
+    println("frames: $frame")
+}
+
+private val BALL_ROWS = listOf("..RRRR..", ".RRRRRR.", "RWRRRRRR", "RWWRRRRR", "RRWWWRRR", "RRRRWWWR", ".RRRRRWD", "..DDDD..")
+
+private fun drawBall(g: Graphics2D, b: com.loosehands.pet.engine.Ball, u: Float, floorY: Float) {
+    val r = com.loosehands.pet.engine.Ball.RADIUS * u
+    val base = g.transform
+    val gap = floorY - (b.y + r)
+    if (gap < u * 3f) {
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+        g.color = Color(0, 0, 0, (40 * (1f - gap / (u * 3f)).coerceIn(0f, 1f)).toInt())
+        g.fill(Ellipse2D.Float(b.x - r * 0.9f, floorY - u * 0.35f, r * 1.8f, u * 0.7f))
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_OFF)
+    }
+    g.translate(b.x.toDouble(), (b.y + r).toDouble())
+    g.scale((2f - b.squash).toDouble(), b.squash.toDouble())
+    g.translate(0.0, (-r).toDouble())
+    g.rotate(Math.toRadians(b.spin.toDouble()))
+    val cell = r * 2f / 8f
+    for ((row, line) in BALL_ROWS.withIndex()) for ((col, ch) in line.withIndex()) {
+        g.color = when (ch) { 'R' -> Color(0xE5484D); 'W' -> Color(0xFFF3E6); 'D' -> Color(0xB8333A); else -> continue }
+        g.fill(Rectangle2D.Float(-r + col * cell, -r + row * cell, cell + 0.6f, cell + 0.6f))
+    }
+    g.transform = base
 }
 
 /** 키보드가 올라왔다 내려갈 때 바닥이 따라 움직이는 모습 */

@@ -39,6 +39,7 @@ class PetService : Service() {
         const val ACTION_STOP = "com.loosehands.pet.STOP"
         const val ACTION_SAY = "com.loosehands.pet.SAY"
         const val ACTION_RELOAD = "com.loosehands.pet.RELOAD"
+        const val ACTION_BALL = "com.loosehands.pet.BALL"
         const val EXTRA_TEXT = "text"
         const val EXTRA_PET = "pet"
         private const val CHANNEL = "pet"
@@ -51,6 +52,10 @@ class PetService : Service() {
         private const val OFF = -30000
         /** 창을 바꿔 쓸 때 전에 쓰던 창을 몇 프레임 더 남겨둘지(깜빡임 방지) */
         private const val OVERLAP_FRAMES = 3
+        /** 공 창 한 변(칸). 공(지름 약 5칸)이 납작해져도 들어가고, 아래로 그림자 자리가 조금 남아요. 이게 곧 공을 잡을 수 있는 범위라 너무 크지 않게 */
+        private const val BALL_WIN = 8f
+        /** 창 위쪽에서 공 가운데까지(칸). 그림자가 공 밑에 생겨서 공을 창의 위쪽에 둬요 */
+        private const val BALL_TOP = 3f
         /** 프레임 간격 하한. 120Hz는 60fps로, 90Hz·60Hz는 그대로 돌아요 */
         private const val MIN_FRAME_NS = 10_000_000L
         /** 효과(하트, Z…) 창 투명도. 0.8 이하여야 아래 앱으로 터치가 통과돼요(안드로이드 12+) */
@@ -77,6 +82,11 @@ class PetService : Service() {
         /** 설정이 바뀌었을 때(펫 추가/삭제, 이름/색/크기) */
         fun reload(ctx: Context) {
             if (isRunning) ctx.startService(Intent(ctx, PetService::class.java).setAction(ACTION_RELOAD))
+        }
+
+        /** 공 던지기(설정 화면/알림에서) */
+        fun throwBall(ctx: Context) {
+            if (isRunning) ctx.startService(Intent(ctx, PetService::class.java).setAction(ACTION_BALL))
         }
 
         fun say(ctx: Context, petId: String?, text: String) {
@@ -178,9 +188,12 @@ class PetService : Service() {
             return
         }
         u = prefs.sizeDp * dp
+        world.unit = u
         updateScreen()
         syncPets()
         addEffects()
+        addBallWindow()
+        syncBall()
         addImeProbe()
         registerReceiver(screenReceiver, IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
@@ -196,6 +209,10 @@ class PetService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_RELOAD -> reload()
+            ACTION_BALL -> {
+                prefs.ballOut = true
+                world.throwBallIn()
+            }
             ACTION_SAY -> intent.getStringExtra(EXTRA_TEXT)?.let {
                 if (it.isNotBlank()) handleSay(intent.getStringExtra(EXTRA_PET), it.trim())
             }
@@ -214,6 +231,8 @@ class PetService : Service() {
         probe = null
         effects?.let { try { wm.removeView(it) } catch (_: Exception) {} }
         effects = null
+        ballView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+        ballView = null
         super.onDestroy()
     }
 
@@ -248,6 +267,10 @@ class PetService : Service() {
             this, 1, Intent(this, PetService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val ballIntent = PendingIntent.getService(
+            this, 2, Intent(this, PetService::class.java).setAction(ACTION_BALL),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
         val title = if (specs.size == 1) "${specs[0].name.josa("이", "가")} 화면에서 놀고 있어요"
         else "펫 ${specs.size}마리가 화면에서 놀고 있어요"
         return Notification.Builder(this, CHANNEL)
@@ -255,6 +278,7 @@ class PetService : Service() {
             .setContentTitle(title)
             .setContentText("눌러서 말 걸기")
             .setContentIntent(chatIntent)
+            .addAction(Notification.Action.Builder(null, "공 던지기", ballIntent).build())
             .addAction(Notification.Action.Builder(null, "집어넣기", stopIntent).build())
             .setOngoing(true)
             .build()
@@ -287,9 +311,14 @@ class PetService : Service() {
             }
             slots.clear()
             u = newU
+            world.unit = u
             updateScreen()
+            ballView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+            ballView = null
+            addBallWindow()
         }
         syncPets()
+        syncBall()
         getSystemService(NotificationManager::class.java).notify(NOTI_ID, buildNotification())
     }
 
@@ -471,6 +500,73 @@ class PetService : Service() {
         if (!force) try { wm.updateViewLayout(v, p) } catch (_: Exception) {}
     }
 
+    // ── 공 창 ───────────────────────────────────────────
+
+    /** 공 한 개를 그리는 창. 크기는 고정이고 공을 따라 위치만 옮겨요. 잡아서 던질 수 있어요 */
+    private inner class BallView : View(this@PetService) {
+        private val loc = IntArray(2)
+        var showing = false
+
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            if (!showing) return
+            val b = world.ball ?: return
+            getLocationOnScreen(loc)
+            PetPainter.drawBall(canvas, b, u, loc[0].toFloat(), loc[1].toFloat(), floorNow)
+        }
+    }
+
+    private var ballView: BallView? = null
+    private lateinit var ballParams: WindowManager.LayoutParams
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun addBallWindow() {
+        val size = (BALL_WIN * u).roundToInt()
+        ballParams = overlayParams(size, size).apply {
+            x = OFF
+            y = OFF
+            if (passThrough) {
+                flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                alpha = PASS_ALPHA
+            }
+        }
+        val v = BallView()
+        val gesture = BallGesture(world)
+        v.setOnTouchListener { _, e -> gesture.onTouch(e.actionMasked, e.rawX, e.rawY, e.eventTime) }
+        try {
+            wm.addView(v, ballParams)
+            ballView = v
+        } catch (_: Exception) {
+        }
+    }
+
+    /** 설정에 맞춰 공을 꺼내거나 치워요 */
+    private fun syncBall() {
+        if (prefs.ballOut) {
+            if (world.ball == null) {
+                world.spawnBall(screenW * (0.3f + 0.4f * Math.random().toFloat()), floorNow - 3f * u)
+            }
+        } else {
+            world.removeBall()
+        }
+    }
+
+    private fun placeBallWindow() {
+        val v = ballView ?: return
+        val b = world.ball
+        if (b == null) {
+            if (v.showing) {
+                v.showing = false
+                v.invalidate()
+                moveWindow(v, ballParams, OFF, OFF, force = false)
+            }
+            return
+        }
+        v.showing = true
+        val size = ballParams.width
+        moveWindow(v, ballParams, (b.x - size / 2f).roundToInt(), (b.y - BALL_TOP * u).roundToInt(), force = false)
+        v.invalidate()
+    }
+
     // ── 효과 창 ─────────────────────────────────────────
 
     /** 하트, Z, 별 같은 효과는 화면 전체를 덮는 터치 통과 창 하나에 몰아서 그려요 */
@@ -530,6 +626,7 @@ class PetService : Service() {
             effects?.invalidate()
             effectsDirty = anyFx
         }
+        placeBallWindow()
         for (slot in slots.values) {
             placePetWindow(slot)
             slot.activeView.invalidate()
@@ -628,6 +725,7 @@ class PetService : Service() {
                 applyPassThrough(slot.bigParams, slot.big)
                 if (slot.bubbleAdded) applyPassThrough(slot.bubbleParams, slot.bubble)
             }
+            ballView?.let { applyPassThrough(ballParams, it) }
             // 타이핑 중엔 효과 창을 숨겨요(투명한 창이 겹치면 터치가 막힐 수 있어서)
             effects?.let {
                 effectsParams.alpha = if (passThrough) 0f else FX_ALPHA

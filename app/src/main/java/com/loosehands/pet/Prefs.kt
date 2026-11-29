@@ -25,6 +25,11 @@ class Prefs(context: Context) {
         get() = sp.getFloat("size", 4f)
         set(v) = sp.edit().putFloat("size", v).apply()
 
+    /** 장난감 공을 화면에 꺼내둘지 */
+    var ballOut: Boolean
+        get() = sp.getBoolean("ball", true)
+        set(v) = sp.edit().putBoolean("ball", v).apply()
+
     /** 펫 목록(최소 한 마리) */
     var pets: List<PetSpec>
         get() {

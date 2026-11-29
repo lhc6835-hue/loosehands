@@ -1,6 +1,9 @@
 package com.loosehands.pet.engine
 
 import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.hypot
+import kotlin.math.min
 import kotlin.math.sign
 import kotlin.random.Random
 
@@ -83,11 +86,22 @@ class PetWorld(private val rnd: Random = Random.Default) {
     private var stop = 0f
     private var sfloor = 0f
 
+    /** 스프라이트 한 칸 크기(px). 공 크기/속도에 써요 */
+    var unit = 12f
+    /** 장난감 공(없으면 null) */
+    var ball: Ball? = null
+        private set
+    private var seenKicks = 0
+    private val bb = FloatArray(4)
+    private val bonkedAt = HashMap<Int, Float>()
+
     fun add(e: PetEngine) {
         pets.add(e)
         e.onPlay = { me, game, with -> requestPlay(me, game, with) }
         e.onGather = { me -> gather(me) }
         e.friendsNote = { friendsOf(e) }
+        e.onBall = { me -> playBallWith(me) }
+        e.toyNote = { ballNote() }
         if (sw > 0f) e.setScreen(sw, stop, sfloor)
     }
 
@@ -97,6 +111,9 @@ class PetWorld(private val rnd: Random = Random.Default) {
         e.onPlay = null
         e.onGather = null
         e.friendsNote = null
+        e.onBall = null
+        e.toyNote = null
+        ball?.let { if (it.held === e) it.held = null }
     }
 
     fun setScreen(width: Float, top: Float, floor: Float) {
@@ -110,6 +127,7 @@ class PetWorld(private val rnd: Random = Random.Default) {
         val dt = dtIn.coerceIn(0f, 0.05f)
         time += dt
         for (p in pets) p.update(dt)
+        ball?.let { updateBall(it, dt) }
         for (d in duets) if (!d.aborted && d.allReady) d.clock = if (d.clock < 0f) 0f else d.clock + dt
         duets.removeAll { it.over }
         scanT += dt
@@ -148,6 +166,219 @@ class PetWorld(private val rnd: Random = Random.Default) {
             o.comeTo(caller, side * 11f * ((k + 1) / 2))
         }
         if (k == 0) caller.shrug()
+    }
+
+    // ─────────────────────────────────────────────────────
+    // 장난감 공
+    // ─────────────────────────────────────────────────────
+
+    /** 공을 꺼내요(이미 있으면 그대로). (x, y)는 공 가운데 */
+    fun spawnBall(x: Float, y: Float): Ball {
+        ball?.let { return it }
+        val r = Ball.RADIUS * unit
+        return Ball(x.coerceIn(r, sw - r), y.coerceIn(stop + r, sfloor - r)).also {
+            ball = it
+            seenKicks = 0
+        }
+    }
+
+    /** 공을 치워요 */
+    fun removeBall() {
+        ball?.let {
+            it.gone = true
+            it.held = null
+        }
+        ball = null
+    }
+
+    /** 사용자가 공을 잡았어요: 다들 쳐다봐요 */
+    fun grabBall() {
+        val b = ball ?: return
+        b.grabbed = true
+        b.held = null
+        b.vx = 0f
+        b.vy = 0f
+        exciteAll(b, 0.85f)
+    }
+
+    /** 사용자가 공을 움직이는 중 */
+    fun moveBall(x: Float, y: Float) {
+        val b = ball ?: return
+        val r = Ball.RADIUS * unit
+        b.x = x.coerceIn(r, sw - r)
+        b.y = y.coerceIn(stop + r, sfloor - r)
+    }
+
+    /** 사용자가 공을 놓았어요(속도가 있으면 던진 거예요) */
+    fun releaseBall(vx: Float, vy: Float) {
+        val b = ball ?: return
+        b.grabbed = false
+        val max = 150f * unit
+        b.vx = vx.coerceIn(-max, max)
+        b.vy = vy.coerceIn(-max, max)
+        b.lastKicker = null
+        b.kicks++
+        exciteAll(b, 0.85f)
+    }
+
+    /** 공을 톡 눌렀을 때: 통 튀어 올라요 */
+    fun popBall() {
+        val b = ball ?: return
+        b.grabbed = false
+        b.vx = (rnd.nextFloat() - 0.5f) * 16f * unit
+        b.vy = -45f * unit
+        b.kicks++
+        exciteAll(b, 0.85f)
+    }
+
+    /** 공을 던져요(알림의 "공 던지기" 등). 없으면 위에서 던져 넣고, 이미 있으면 그 자리에서 크게 띄워요 */
+    fun throwBallIn() {
+        val r = Ball.RADIUS * unit
+        val old = ball
+        val b = old ?: spawnBall(sw * (0.2f + 0.6f * rnd.nextFloat()), stop + r * 4f)
+        b.held = null
+        b.grabbed = false
+        if (old == null) {
+            b.vx = (if (rnd.nextBoolean()) 1f else -1f) * (20f + 30f * rnd.nextFloat()) * unit
+            b.vy = 0f
+        } else {
+            // 화면 가운데 쪽으로 높이 던져요
+            val toward = if (b.x < sw / 2f) 1f else -1f
+            b.vx = toward * (15f + 25f * rnd.nextFloat()) * unit
+            b.vy = -(70f + 30f * rnd.nextFloat()) * unit
+        }
+        b.lastKicker = null
+        b.kicks++
+        exciteAll(b, 0.85f)
+    }
+
+    /** "공놀이 하자": 공을 꺼내서 그 펫이 먼저 차요 */
+    private fun playBallWith(p: PetEngine) {
+        val r = Ball.RADIUS * unit
+        val b = ball ?: spawnBall(p.x + p.facing * 6f * unit, sfloor - r)
+        if (b.grabbed) return
+        p.startBall(b, kickFirst = true)
+        exciteAll(b, 0.5f, except = p)
+    }
+
+    private fun exciteAll(b: Ball, chance: Float, except: PetEngine? = null) {
+        for (p in pets) if (p !== except && !p.isPlayingBall && p.canPlayBall() && rnd.nextFloat() < chance) p.startBall(b)
+    }
+
+    private fun ballNote(): String {
+        val b = ball ?: return ""
+        val holder = b.held
+        val where = when {
+            holder != null -> "${holder.name}가 머리에 이고 있음"
+            b.y > sfloor - Ball.RADIUS * unit * 1.5f -> "바닥"
+            else -> "공중"
+        }
+        return "장난감 공: %s (x=%.2f)".format(where, b.x / sw)
+    }
+
+    private fun updateBall(b: Ball, dt: Float) {
+        val u = unit
+        val r = Ball.RADIUS * u
+        b.squash += (1f - b.squash) * min(1f, dt * 14f)
+        // 누가 찼으면 그 순간을 기록해요(찬 애한테는 바로 다시 안 부딪히게)
+        if (b.kicks != seenKicks) {
+            seenKicks = b.kicks
+            b.lastKickAt = time
+        }
+        if (b.grabbed) {
+            b.restTime = 0f
+            return
+        }
+        val h = b.held
+        if (h != null) {
+            h.holdPoint(r, bb)
+            // 집어 올리는 순간엔 원래 자리에서 머리 위로 스르륵(한 프레임에 확 붙지 않게)
+            if (b.holdOf !== h) {
+                b.holdOf = h
+                b.holdOx = b.x - bb[0]
+                b.holdOy = b.y - bb[1]
+            }
+            val k = exp(-dt * 12f)
+            b.holdOx *= k
+            b.holdOy *= k
+            b.x = bb[0] + b.holdOx
+            b.y = bb[1] + b.holdOy
+            b.vx = 0f
+            b.vy = 0f
+            b.restTime = 0f
+            return
+        }
+        b.holdOf = null
+        b.vy += 200f * u * dt
+        b.vx *= (1f - min(1f, dt * 0.3f))
+        b.x += b.vx * dt
+        b.y += b.vy * dt
+        bonkPets(b, r)
+        // 벽, 천장
+        if (b.x < r) { b.x = r; b.vx = abs(b.vx) * 0.75f }
+        if (b.x > sw - r) { b.x = sw - r; b.vx = -abs(b.vx) * 0.75f }
+        if (b.y < stop + r) { b.y = stop + r; b.vy = abs(b.vy) * 0.6f }
+        // 바닥: 통통 튀다가 굴러가요
+        val fl = sfloor - r
+        var onFloor = false
+        if (b.y >= fl) {
+            b.y = fl
+            if (b.vy > 40f * u) {
+                b.squash = 1f - min(0.3f, b.vy / (u * 400f))
+                b.vy = -b.vy * 0.55f
+            } else {
+                b.vy = 0f
+                onFloor = true
+            }
+            b.vx *= (1f - min(1f, dt * 1.2f))
+            if (abs(b.vx) < 2f * u) b.vx = 0f
+        }
+        b.spin += b.vx * dt / r * 57.3f
+        b.restTime = if (onFloor && b.vx == 0f) b.restTime + dt else 0f
+    }
+
+    /** 날아가다 펫한테 맞으면 통 튕기고 펫은 깜짝 */
+    private fun bonkPets(b: Ball, r: Float) {
+        val u = unit
+        if (hypot(b.vx, b.vy) <= 30f * u) return
+        for (p in pets) {
+            if (p.isDragging || p.isFree) continue
+            if (p === b.lastKicker && time - b.lastKickAt < 0.4f) continue
+            if (time - (bonkedAt[p.uid] ?: -9f) < 0.5f) continue
+            p.bounds(bb)
+            val nx = b.x.coerceIn(bb[0], bb[2])
+            val ny = b.y.coerceIn(bb[1], bb[3])
+            var dx = b.x - nx
+            var dy = b.y - ny
+            val d = hypot(dx, dy)
+            if (d > r) continue
+            bonkedAt[p.uid] = time
+            val cx = (bb[0] + bb[2]) / 2f
+            if (d < 1e-3f) {
+                // 공 가운데가 몸 안까지 들어왔으면 가까운 쪽(위/옆)으로 빼요
+                val up = b.y - bb[1]
+                val side = min(b.x - bb[0], bb[2] - b.x)
+                if (up <= side) { dx = 0f; dy = -1f } else { dx = if (b.x < cx) -1f else 1f; dy = 0f }
+            } else {
+                dx /= d
+                dy /= d
+            }
+            // 겹친 만큼 밀어내되, 한 프레임에 조금씩만(공이 툭 튀어 보이지 않게)
+            val push = min(r - d, 1.2f * u)
+            b.x += dx * push
+            b.y += dy * push
+            if (dy < -0.5f) {
+                // 머리에 맞으면 위로, 그리고 옆으로도 튀어서 머리 위에 계속 머물지 않아요
+                b.vy = -abs(b.vy) * 0.5f - 4f * u
+                val side = if (b.x >= cx) 1f else -1f
+                b.vx = side * (abs(b.vx) * 0.5f + (10f + 12f * rnd.nextFloat()) * u)
+            } else {
+                b.vx = (if (b.x < cx) -1f else 1f) * abs(b.vx) * 0.6f
+                if (b.vy > 0f && dy > 0.5f) b.vy = abs(b.vy) * 0.5f
+            }
+            p.bonk()
+            break
+        }
     }
 
     private fun friendsOf(e: PetEngine): String = pets.filter { it !== e }.joinToString(", ") {
@@ -217,7 +448,18 @@ class PetWorld(private val rnd: Random = Random.Default) {
             }
         }
 
-        // 6) 심심하면 같이 놀자고 해요(평균 20초에 한 번쯤)
+        // 6) 공놀이: 누가 차면 근처 친구들도 끼어들고, 공이 오래 가만히 있으면 가끔 누가 와서 굴려요
+        val ball = this.ball
+        if (ball != null && !ball.grabbed) {
+            if (time - ball.lastKickAt < 0.3f) {
+                for (p in pets) if (!p.isPlayingBall && p.canPlayBall() && rnd.nextFloat() < 0.12f) p.startBall(ball)
+            }
+            if (ball.held == null && ball.restTime > 4f && rnd.nextFloat() < 0.015f) {
+                pets.filter { !it.isPlayingBall && it.canPlayBall() }.randomOrNull(rnd)?.startBall(ball)
+            }
+        }
+
+        // 7) 심심하면 같이 놀자고 해요(평균 20초에 한 번쯤)
         if (rnd.nextFloat() < 0.0125f) {
             val avail = pets.filter { it.isSocialAvailable }
             if (avail.size >= 2) {
