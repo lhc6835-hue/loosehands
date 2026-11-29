@@ -132,6 +132,12 @@ class PetService : Service() {
         var touching = false
         /** 손가락을 뗀 뒤 치울 창 */
         var parkLater: PetView? = null
+        /** 마지막으로 그린 그림의 요약(같으면 다시 안 그려요) */
+        var lastKey = 0L
+        /** 창이 움직인 뒤 몇 프레임은 무조건 다시 그려요(창 위치가 늦게 반영되는 걸 바로잡으려고) */
+        var settleFrames = 0
+        /** 지난 프레임에 자기 창에 효과를 그렸는지(효과가 끝나면 한 번 더 그려서 지워요) */
+        var hadFx = false
 
         val activeView get() = if (useBig) big else small
         val activeParams get() = if (useBig) bigParams else smallParams
@@ -416,6 +422,8 @@ class PetService : Service() {
     private fun addSlotWindows(slot: Slot) {
         placePetWindow(slot, force = true)
         for (p in listOf(slot.smallParams, slot.bigParams)) setTouchMode(p, pet = true)
+        slot.small.withFx = appliedCinema
+        slot.big.withFx = appliedCinema
         // 두 창이 같은 손동작 처리기를 같이 써요(누른 창이 바뀌어도 하나의 손동작으로 이어져요)
         val gesture = PetGesture(slot.engine, onPress = { slot.touching = it }) { openChat(slot.spec.id) }
         for (v in listOf(slot.small, slot.big)) {
@@ -481,7 +489,9 @@ class PetService : Service() {
      *  - 큰 창(21칸): 들려 있거나 떨어질 때, 점프로 쭉 늘어나거나 망치를 들어 작은 창을 넘칠 때
      * 위치 옮기기는 얼지 않아요. 안 쓰는 창은 화면 밖에 치워두고 그리지 않아요.
      */
-    private fun placePetWindow(slot: Slot, force: Boolean = false) {
+    /** 펫 창 자리를 맞춰요. 창이 움직였거나 바뀌었으면 true */
+    private fun placePetWindow(slot: Slot, force: Boolean = false): Boolean {
+        var moved = false
         val e = slot.engine
         e.bounds(bb)
         val pad = 0.6f * u
@@ -492,16 +502,21 @@ class PetService : Service() {
         val smallPx = SMALL * u
 
         // 작은 창 / 큰 창 고르기
-        val needBig = e.isAirborne || bw > smallPx || bh > smallPx
+        // 영화관에선 효과를 펫 창 안에 그려서, 효과가 있는 동안엔 큰 창을 써요(잘리지 않게)
+        val needBig = e.isAirborne || bw > smallPx || bh > smallPx || (appliedCinema && e.particles.isNotEmpty())
         if (needBig) {
             slot.fitSince = -1f
-            if (!slot.useBig) switchWindow(slot, toBig = true, force = force)
+            if (!slot.useBig) {
+                switchWindow(slot, toBig = true, force = force)
+                moved = true
+            }
         } else if (slot.useBig) {
             // 다시 작아져도 바로 안 바꾸고, 조금 지켜본 다음에 바꿔요(왔다 갔다 방지)
             if (slot.fitSince < 0f) slot.fitSince = world.time
             if (world.time - slot.fitSince > 0.4f) {
                 slot.fitSince = -1f
                 switchWindow(slot, toBig = false, force = force)
+                moved = true
             }
         }
 
@@ -511,8 +526,17 @@ class PetService : Service() {
         // 바닥 모서리에서 몸을 돌릴 땐 몸 뒤쪽이 바닥선 아래로 살짝 내려가요. 그땐 잘리지 않게 그만큼만 허용해요
         val maxBottom = maxOf(floorNow + 1.2f * u, bb[3] + pad)
         val wx = (cx - size / 2f).roundToInt()
-        val wy = minOf(cy - size / 2f, maxBottom - size).roundToInt()
-        moveWindow(slot.activeView, p, wx, wy, force)
+        val wy = if (appliedCinema && e.surface == PetEngine.FLOOR && !e.isFree) {
+            // 영화관: 효과(하트, Z)를 펫 창 안에 그려서 머리 위 자리가 필요해요.
+            // 발밑이 잘리지 않는 한에서, 몸과 효과가 다 들어가게 창을 놓아요
+            var fxTop = Float.MAX_VALUE
+            val ps = e.particles
+            for (i in ps.indices) fxTop = minOf(fxTop, ps[i].y - 1.5f * u)
+            maxOf(bb[3] + pad - size, minOf(maxBottom - size, bb[1] - pad, fxTop)).roundToInt()
+        } else {
+            minOf(cy - size / 2f, maxBottom - size).roundToInt()
+        }
+        if (moveWindow(slot.activeView, p, wx, wy, force)) moved = true
 
         // 바꾸기 전 창은 몇 프레임 더 그 자리에서 보여준 다음 치워요(깜빡임 방지)
         val old = slot.retiring
@@ -527,6 +551,7 @@ class PetService : Service() {
             if (park !== slot.activeView) moveWindow(park, slot.paramsOf(park), OFF, OFF, force)
             slot.parkLater = null
         }
+        return moved
     }
 
     private fun switchWindow(slot: Slot, toBig: Boolean, force: Boolean) {
@@ -545,11 +570,13 @@ class PetService : Service() {
         }
     }
 
-    private fun moveWindow(v: View, p: WindowManager.LayoutParams, x: Int, y: Int, force: Boolean) {
-        if (!force && p.x == x && p.y == y) return
+    /** 창을 옮겨요. 실제로 움직였으면 true */
+    private fun moveWindow(v: View, p: WindowManager.LayoutParams, x: Int, y: Int, force: Boolean): Boolean {
+        if (!force && p.x == x && p.y == y) return false
         p.x = x
         p.y = y
         if (!force) try { wm.updateViewLayout(v, p) } catch (_: Exception) {}
+        return true
     }
 
     // ── 공 창 ───────────────────────────────────────────
@@ -614,11 +641,25 @@ class PetService : Service() {
             }
             return
         }
+        val wasShowing = v.showing
         v.showing = true
         val size = ballParams.width
-        moveWindow(v, ballParams, (b.x - size / 2f).roundToInt(), (b.y - BALL_TOP * u).roundToInt(), force = false)
-        v.invalidate()
+        if (moveWindow(v, ballParams, (b.x - size / 2f).roundToInt(), (b.y - BALL_TOP * u).roundToInt(), force = false)) ballSettle = 6
+        // 공이 가만히 있으면 다시 안 그려요
+        var key = ((b.x - ballParams.x) * 2f).roundToInt().toLong()
+        key = key * 1000003L + ((b.y - ballParams.y) * 2f).roundToInt()
+        key = key * 1000003L + (b.spin * 2f).roundToInt()
+        key = key * 1000003L + (b.squash * 256f).roundToInt()
+        key = key * 1000003L + (floorNow * 2f).roundToInt()
+        if (!wasShowing || key != ballKey || ballSettle > 0) {
+            v.invalidate()
+            ballKey = key
+        }
+        if (ballSettle > 0) ballSettle--
     }
+
+    private var ballKey = 0L
+    private var ballSettle = 0
 
     // ── 효과 창 ─────────────────────────────────────────
 
@@ -674,16 +715,26 @@ class PetService : Service() {
         world.update(dt)
         if (world.cinema != appliedCinema) applyCinema()
         // 효과(Z, 하트…)는 화면 전체 창이라 있을 때만, 초당 30번만 다시 그려요(마지막 한 번은 지우려고 더 그려요)
+        // 영화관 모드에선 화면 전체 효과 창을 꺼두고 효과를 펫 창 안에 그려요(영상 위에 큰 투명 창이 있으면 폰 전체가 버벅여요)
         var anyFx = false
         for (slot in slots.values) if (slot.engine.particles.isNotEmpty()) anyFx = true
-        if ((anyFx && frameCount % 2 == 0L) || (!anyFx && effectsDirty)) {
+        if (!appliedCinema && ((anyFx && frameCount % 2 == 0L) || (!anyFx && effectsDirty))) {
             effects?.invalidate()
             effectsDirty = anyFx
         }
         placeBallWindow()
         for (slot in slots.values) {
-            placePetWindow(slot)
-            slot.activeView.invalidate()
+            if (placePetWindow(slot)) slot.settleFrames = 6
+            // 그림이 그대로면 다시 그리지 않아요. 가만히 있을 땐 화면 합성할 게 없어져서 폰이 덜 바빠요
+            val p = slot.activeParams
+            val key = slot.engine.drawKey(p.x.toFloat(), p.y.toFloat())
+            val ownFx = appliedCinema && slot.engine.particles.isNotEmpty()
+            if (key != slot.lastKey || slot.settleFrames > 0 || ownFx || slot.hadFx) {
+                slot.activeView.invalidate()
+                slot.lastKey = key
+            }
+            slot.hadFx = ownFx
+            if (slot.settleFrames > 0) slot.settleFrames--
             slot.retiring?.invalidate()
             if (slot.bubbleAdded) {
                 slot.bubble.tick(dt)
@@ -783,10 +834,7 @@ class PetService : Service() {
             // 타이핑 중엔 메뉴 버튼도 숨겨요(입력창을 가릴 수 있어서)
             menu?.setHidden(passThrough)
             // 타이핑 중엔 효과 창을 숨겨요(투명한 창이 겹치면 터치가 막힐 수 있어서)
-            effects?.let {
-                effectsParams.alpha = if (passThrough) 0f else FX_ALPHA
-                try { wm.updateViewLayout(it, effectsParams) } catch (_: Exception) {}
-            }
+            updateEffectsWindow()
         }
     }
 
@@ -810,6 +858,21 @@ class PetService : Service() {
         }
     }
 
+    /**
+     * 화면 전체 효과 창: 타이핑 중이거나 영화관 모드면 꺼둬요.
+     * 투명한 창끼리 겹치면 불투명도가 더해져서(0.8 + 0.75) 아래 앱으로 터치가 안 가고,
+     * 영상 위에 화면 전체 창이 있으면 폰이 영상을 매번 다시 합성하느라 버벅여요.
+     */
+    private fun updateEffectsWindow() {
+        val v = effects ?: return
+        val a = if (passThrough || appliedCinema) 0f else FX_ALPHA
+        if (effectsParams.alpha == a) return
+        effectsParams.alpha = a
+        try { wm.updateViewLayout(v, effectsParams) } catch (_: Exception) {}
+        // 다시 보일 땐 예전 그림이 남아 있지 않게 새로 그려요
+        if (a > 0f) v.invalidate()
+    }
+
     // ── 영화관 모드 ─────────────────────────────────────
 
     /** 영화관 모드가 켜지거나 꺼졌을 때(메뉴, 알림, 설정, 말로 부탁 어디서든) 창들을 맞춰요 */
@@ -818,9 +881,13 @@ class PetService : Service() {
         prefs.cinema = appliedCinema
         syncBall()
         for (slot in slots.values) {
+            slot.small.withFx = appliedCinema
+            slot.big.withFx = appliedCinema
             applyPassThrough(slot.smallParams, slot.small, pet = true)
             applyPassThrough(slot.bigParams, slot.big, pet = true)
+            slot.settleFrames = 6
         }
+        updateEffectsWindow()
         menu?.setDim(appliedCinema)
         getSystemService(NotificationManager::class.java).notify(NOTI_ID, buildNotification())
     }

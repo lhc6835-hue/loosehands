@@ -271,6 +271,31 @@ class PetEngine(private val rnd: Random = Random.Default) {
             return eyes
         }
 
+    /**
+     * 지금 그림을 요약한 숫자. 창 왼쪽 위(ox, oy) 기준으로 그림이 눈에 띄게 달라지면 바뀌어요.
+     * 그대로면 창을 다시 그리지 않아요(가만히 있을 때 화면 합성 부담을 줄여서 영상 볼 때 안 버벅이게요).
+     */
+    fun drawKey(ox: Float, oy: Float): Long {
+        var h = System.identityHashCode(pose).toLong()
+        h = mixKey(h, if (pose.hasEyes) displayEyes.ordinal else -1)
+        h = mixKey(h, facing)
+        h = mixKey(h, (sx.value * 512f).roundToInt())
+        h = mixKey(h, (sy.value * 512f).roundToInt())
+        h = mixKey(h, (tilt.value * 4f).roundToInt())
+        h = mixKey(h, (angle.value * 4f).roundToInt())
+        h = mixKey(h, (bob * 32f).roundToInt())
+        h = mixKey(h, (tiltPivot * 4f).roundToInt())
+        h = mixKey(h, ((x - ox) * 2f).roundToInt())
+        h = mixKey(h, ((y - oy) * 2f).roundToInt())
+        h = mixKey(h, (shadow * 38f).toInt())
+        h = mixKey(h, ((shadowX - ox) * 2f).roundToInt())
+        h = mixKey(h, ((shadowY - oy) * 2f).roundToInt())
+        h = mixKey(h, shadowAngle.roundToInt())
+        return h
+    }
+
+    private fun mixKey(h: Long, v: Int) = h * 1000003L + v
+
     /** 펫을 톡 건드렸을 때 */
     fun poke() {
         if (dragging) return
@@ -1618,7 +1643,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
                         // 깜짝!
                         sy.value = 1.22f
                         sx.value = 0.86f
-                        spawnBang()
+                        emit(unit * 3.5f, -unit * (pose.height + 2.5f), 0f, -unit * 2f, 0.55f, Particle.BANG)
                     }
                     1 -> {
                         lookDir = if (rnd.nextBoolean()) 1 else -1
@@ -1627,9 +1652,9 @@ class PetEngine(private val rnd: Random = Random.Default) {
                     2 -> {
                         // 감동
                         sy.value = 1.08f
-                        spawnHeart()
+                        emit(0f, -unit * (pose.height + 2f), 0f, -unit * 3f, 1.0f, Particle.HEART)
                     }
-                    3 -> spawnZ()
+                    3 -> emit(facing * unit * 3f, -unit * (pose.height + 1f), facing * unit * 1.2f, -unit * 3f, 1.4f, Particle.Z)
                 }
             }
             if (event >= 0) et += dt
@@ -1658,9 +1683,10 @@ class PetEngine(private val rnd: Random = Random.Default) {
                     if (et > 2.6f) endEvent()
                 }
                 else -> {
+                    // 숨쉬기 들썩임도 없이 가만히(그림이 안 바뀌면 다시 안 그려서 영상이 안 버벅여요)
                     pose = Sprites.BACK_SIT
-                    sy.target = 0.97f + 0.012f * sin(t * 1.6f)
-                    sx.target = 1.01f - 0.008f * sin(t * 1.6f)
+                    sy.target = 0.97f
+                    sx.target = 1.01f
                 }
             }
             return false

@@ -106,7 +106,7 @@ class MenuOverlay(
     private fun applyLook(update: Boolean) {
         hp.alpha = when {
             hidden -> 0f
-            dim -> 0.45f
+            dim -> 0.6f
             else -> 0.95f
         }
         hp.flags = if (hidden) hp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE

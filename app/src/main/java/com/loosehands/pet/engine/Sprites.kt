@@ -12,6 +12,8 @@ package com.loosehands.pet.engine
  */
 class Pose(val rows: List<String>, val anchor: Float) {
     val height: Int get() = rows.size
+    /** 눈이 보이는 그림인지(뒷모습은 눈이 없어서 깜빡여도 그림이 그대로예요) */
+    val hasEyes: Boolean = rows.any { 'E' in it || 'S' in it }
 }
 
 object Sprites {

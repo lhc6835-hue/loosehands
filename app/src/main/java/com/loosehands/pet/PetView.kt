@@ -21,11 +21,14 @@ class PetView(context: Context, private val engine: PetEngine, var palette: PetP
     private val loc = IntArray(2)
     /** 지금 이 창에 펫을 그릴지(펫마다 창이 두 개라 안 쓰는 창은 비워둬요) */
     var showing = true
+    /** 효과(하트, Z)도 이 창에 그릴지(영화관 모드에선 화면 전체 효과 창을 꺼둬서요) */
+    var withFx = false
 
     override fun onDraw(canvas: Canvas) {
         if (!showing) return
         getLocationOnScreen(loc)
         PetPainter.drawPet(canvas, engine, loc[0].toFloat(), loc[1].toFloat(), palette)
+        if (withFx) PetPainter.drawParticles(canvas, engine, loc[0].toFloat(), loc[1].toFloat())
     }
 }
 
