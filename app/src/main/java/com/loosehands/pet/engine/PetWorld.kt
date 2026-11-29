@@ -26,7 +26,6 @@ enum class Social(
     PRANK("놀래키기", 0f, false),
     SLEEP_TOGETHER("같이 낮잠", 9f, true),
     BUMP("쿵 부딪히기", 0f, false, cooldown = 8f),
-    JEALOUS("질투", 9f, true, twoSided = false, cooldown = 15f),
     WATCH("구경", 0f, false, twoSided = false, cooldown = 6f);
 
     companion object {
@@ -189,19 +188,13 @@ class PetWorld(private val rnd: Random = Random.Default) {
             if (abs(d) < u * 9f && a.facing == sg && b.facing == -sg && ready(a, b)) start(Social.BUMP, a, b, auto = true)
         }
 
-        // 3) 누가 쓰다듬받으면 다른 애가 질투해서 달려와요
-        for (p in pets) if (p.isBeingPetted && rnd.nextFloat() < 0.15f) {
-            val o = pets.filter { it !== p && it.isSocialAvailable && it.canMove() && ready(it, p) }.randomOrNull(rnd)
-            if (o != null) start(Social.JEALOUS, o, p, auto = true)
-        }
-
-        // 4) 혼자 자고 있으면 옆에 와서 같이 자요
+        // 3) 혼자 자고 있으면 옆에 와서 같이 자요
         for (p in pets) if (p.autoSleepRemaining > 6f && rnd.nextFloat() < 0.04f) {
             val o = pets.filter { it !== p && it.isSocialAvailable && it.canMove() && ready(it, p) }.randomOrNull(rnd)
             if (o != null) start(Social.SLEEP_TOGETHER, o, p, auto = true)
         }
 
-        // 5) 가까이 지나가다 마주치면 인사
+        // 4) 가까이 지나가다 마주치면 인사
         for (i in pets.indices) for (j in i + 1 until pets.size) {
             val a = pets[i]
             val b = pets[j]
@@ -212,7 +205,7 @@ class PetWorld(private val rnd: Random = Random.Default) {
             }
         }
 
-        // 6) 서로 겹쳐 서 있으면 한 발짝 비켜서요
+        // 5) 서로 겹쳐 서 있으면 한 발짝 비켜서요
         for (i in pets.indices) for (j in i + 1 until pets.size) {
             val a = pets[i]
             val b = pets[j]
@@ -224,7 +217,7 @@ class PetWorld(private val rnd: Random = Random.Default) {
             }
         }
 
-        // 7) 심심하면 같이 놀자고 해요(평균 20초에 한 번쯤)
+        // 6) 심심하면 같이 놀자고 해요(평균 20초에 한 번쯤)
         if (rnd.nextFloat() < 0.0125f) {
             val avail = pets.filter { it.isSocialAvailable }
             if (avail.size >= 2) {

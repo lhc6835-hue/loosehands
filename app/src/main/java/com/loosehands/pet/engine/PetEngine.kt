@@ -118,7 +118,6 @@ class PetEngine(private val rnd: Random = Random.Default) {
     private var wanderLockUntil = 0f
     private var lastAutoWasIdle = false
     private var placed = false
-    private var lastPetted = -999f
     private var walkCarry = 0f
 
     private var nextBlink = 2f
@@ -136,7 +135,6 @@ class PetEngine(private val rnd: Random = Random.Default) {
     fun ppos() = perimeterPos(surface, s)
     /** 돌아다녀도 되는 상태인지(가만히 있으라고 했거나 부탁받은 자리면 안 돼요) */
     fun canMove() = roaming && time >= wanderLockUntil
-    val isBeingPetted get() = (current as? Petted)?.active == true
     val isAutoWalking get() = (current as? Walk)?.autonomous == true
     val autoSleepRemaining get() = (current as? Sleep)?.takeIf { it.autonomous }?.remaining ?: 0f
     val currentDuet get() = (current as? SocialAct)?.duet
@@ -230,27 +228,6 @@ class PetEngine(private val rnd: Random = Random.Default) {
         sy.value = 0.82f
         sx.value = 1.14f
         flashEyes(Eyes.HAPPY, 0.5f)
-    }
-
-    /** 쓰다듬는 손길 한 번(손가락이 방향을 바꿀 때마다 불러요). dir은 손이 움직인 방향(-1/1) */
-    fun petStroke(dir: Int) {
-        if (dragging) return
-        val cur = current
-        if (cur != null && !cur.interruptible) return
-        var p = cur as? Petted
-        if (p == null) {
-            cur?.end()
-            p = Petted().also {
-                it.started = true
-                it.start()
-            }
-            current = p
-        }
-        p.stroke(dir)
-    }
-
-    fun endPetting() {
-        (current as? Petted)?.release()
     }
 
     fun beginDrag(px: Float, py: Float) {
@@ -355,10 +332,9 @@ class PetEngine(private val rnd: Random = Random.Default) {
             time < wanderLockUntil -> "부탁받은 자리 근처에 있는 중"
             else -> "자유롭게 돌아다니는 중"
         }
-        val petted = if (time - lastPetted < 60f) ", 방금 사용자가 쓰다듬어 줬음" else ""
         val social = (current as? SocialAct)?.let { ", 지금 ${withJosa(it.partnerName)} ${it.duet.kind.label} 하는 중" } ?: ""
         val friends = friendsNote?.invoke()?.takeIf { it.isNotEmpty() }?.let { " / 친구들: $it" } ?: ""
-        return "%s에 있음 (x=%.2f y=%.2f), %s%s%s%s".format(where, fx, fy, mode, petted, social, friends)
+        return "%s에 있음 (x=%.2f y=%.2f), %s%s%s".format(where, fx, fy, mode, social, friends)
     }
 
     // ─────────────────────────────────────────────────────
@@ -550,7 +526,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
         var moveA = force || canMove()
         var moveB = d.kind.twoSided && (force || other.canMove())
         if (d.kind == Social.STACK) { moveA = false; moveB = true }
-        if (d.kind == Social.SLEEP_TOGETHER || d.kind == Social.JEALOUS) moveB = false
+        if (d.kind == Social.SLEEP_TOGETHER) moveB = false
         val sf: Int
         val sA: Float
         val sB: Float
@@ -1466,54 +1442,6 @@ class PetEngine(private val rnd: Random = Random.Default) {
         }
     }
 
-    /** 쓰다듬어 줄 때: 눈을 ^^ 하고 손 쪽으로 몸을 기울여요 */
-    inner class Petted : Activity() {
-        private var last = 0f
-        private var strokes = 0
-        private var outro = -1f
-        fun stroke(dir: Int) {
-            last = t
-            strokes++
-            lastPetted = time
-            tilt.target = dir * 9f
-            sx.value = 1.1f
-            sy.value = 0.88f
-            if (strokes % 3 == 1) spawnHeart()
-        }
-        fun release() {
-            if (outro < 0f) outro = 0f
-        }
-        val active get() = outro < 0f
-        override fun start() {
-            tiltPivot = 1.5f
-            shadow = 1f
-            lift = 0f
-        }
-        override fun step(dt: Float): Boolean {
-            if (outro < 0f && t - last > 0.9f) outro = 0f
-            if (outro >= 0f) {
-                outro += dt
-                pose = Sprites.FRONT
-                eyes = Eyes.HAPPY
-                tilt.target = 0f
-                sy.target = 1f
-                sx.target = 1f
-                if (outro > 0.7f) {
-                    // 많이 쓰다듬어 주면 신나서 콩
-                    if (strokes >= 6) queue.addFirst(Hop(count = 1, height = 5f, happy = true))
-                    return true
-                }
-                return false
-            }
-            pose = Sprites.FRONT_CROUCH
-            eyes = Eyes.HAPPY
-            sy.target = 0.93f
-            sx.target = 1.05f
-            tilt.target *= max(0f, 1f - dt * 3f)
-            return false
-        }
-    }
-
     /** 바깥(세상)에 부탁 하나 하고 바로 끝 */
     inner class Request(private val f: () -> Unit) : Activity() {
         override fun step(dt: Float): Boolean {
@@ -1763,7 +1691,6 @@ class PetEngine(private val rnd: Random = Random.Default) {
             Social.PRANK -> prank(c, dt)
             Social.SLEEP_TOGETHER -> sleepTogether(c, dt)
             Social.BUMP -> bump(c, dt)
-            Social.JEALOUS -> jealous(c, dt)
             Social.WATCH -> watch(c)
         }
 
@@ -2180,21 +2107,6 @@ class PetEngine(private val rnd: Random = Random.Default) {
                 tilt.target = if (c < 1.1f) sin(c * 18f) * 6f else 0f
             }
             return c >= 1.3f && sub == null
-        }
-
-        /** 친구가 쓰다듬받는 걸 보고 달려와서 나도! 나도! */
-        private fun jealous(c: Float, dt: Float): Boolean {
-            if (once(1)) facePartner()
-            if (c >= 0.1f && once(2)) {
-                spawnBang()
-                sub = startSub(Hop(1, 5f))
-            }
-            if (c >= 0.9f && once(3)) sub = startSub(Hop(1, 5f))
-            if (!runSub(dt)) {
-                pose = Sprites.THREE_Q
-                eyes = Eyes.OPEN
-            }
-            return sub == null && (c >= 3f || (c >= 1.6f && !partner.isBeingPetted))
         }
 
         /** 친구가 집혀 가거나 떨어지면 눈 동그랗게 하고 쳐다봐요 */

@@ -72,7 +72,7 @@ class MainActivity : Activity() {
         col.addView(preview, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(190)))
 
         col.addView(text("클로드 펫", 26f, ink, bold = true).apply { setPadding(0, px(16), 0, 0) })
-        col.addView(text("앱을 나가도 화면 위를 돌아다니는 작은 친구들이에요. 위에서 눌러보고, 문질러보고, 끌어볼 수도 있어요.", 14f, soft))
+        col.addView(text("앱을 나가도 화면 위를 돌아다니는 작은 친구들이에요. 위에서 눌러보고 끌어볼 수도 있어요.", 14f, soft))
 
         // 1. 권한
         val c1 = card(col, "1. 다른 앱 위에 표시")
@@ -141,7 +141,7 @@ class MainActivity : Activity() {
         })
 
         col.addView(text(
-            "펫을 톡 누르면 말을 걸 수 있어요. 손가락으로 살살 문지르면 쓰다듬어지고, 꾹 누르거나 끌면 집어서 옮길 수 있어요. " +
+            "펫을 톡 누르면 말을 걸 수 있어요. 잡고 움직이면 바로 집어서 옮길 수 있어요. " +
                 "\"화면 안 보이니까 좀만 옆으로 가봐\", \"모모랑 술래잡기 해\", \"다들 모여\"처럼 말해보세요.",
             13f, soft,
         ).apply { setPadding(0, px(12), 0, 0) })

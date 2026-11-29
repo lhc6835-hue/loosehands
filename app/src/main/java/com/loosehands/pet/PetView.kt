@@ -25,7 +25,7 @@ class PetView(context: Context, private val engine: PetEngine, var palette: PetP
 /**
  * 설정 화면 위쪽에서 펫들이 놀고 있는 미리보기.
  * 뷰 자체가 작은 "화면"이라서 펫들이 그 안의 바닥/벽/천장을 돌아다니고 서로 놀아요.
- * 눌러보고, 문질러서 쓰다듬고, 끌어볼 수도 있어요.
+ * 눌러보고 끌어볼 수도 있어요.
  */
 class PreviewPetView(context: Context, private val unitPx: Float) : View(context) {
     private val world = PetWorld()

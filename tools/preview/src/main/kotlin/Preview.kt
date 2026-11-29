@@ -42,8 +42,6 @@ fun main(args: Array<String>) {
     fun play(p: PetEngine, game: String, with: String) = say(p, PetCommand("play", game = game, with = with))
 
     var label = ""
-    var petFrom = -1f
-    var petTo = -1f
     var dragFrom = -1f
     val script = listOf<Pair<Float, () -> Unit>>(
         0.0f to { pets.forEach { say(it, PetCommand("stay")) }; say(b, PetCommand("move_to", x = 0.2f, y = 1f)); say(c, PetCommand("move_to", x = 0.85f, y = 1f)); label = "펫 세 마리" },
@@ -60,7 +58,7 @@ fun main(args: Array<String>) {
         80.0f to { say(c, PetCommand("sleep", seconds = 30f)); label = "같이 낮잠" },
         81.0f to { play(a, "sleep_together", "코코") },
         96.0f to { say(b, PetCommand("gather")); label = "\"다들 모여\"" },
-        103.0f to { label = "쓰다듬으면 친구가 질투"; pets.forEach { say(it, PetCommand("roam")) }; petFrom = 103.2f; petTo = 107.5f },
+        103.0f to { label = "다시 자유롭게"; pets.forEach { say(it, PetCommand("roam")) } },
         109.0f to { label = "집어 들면 다들 구경"; dragFrom = 109f; a.beginDrag(a.x, a.y - 40f) },
         111.5f to { a.endDrag(200f, -300f) },
         114.0f to { label = "자유롭게 놀기(마주치면 인사, 부딪히면 쿵)" },
@@ -70,19 +68,11 @@ fun main(args: Array<String>) {
     var frame = 0
     var t = 0f
     val dt = 1f / fps
-    var lastStroke = 0f
-    var strokeDir = 1
     while (t < total) {
         while (si < script.size && script[si].first <= t) {
             script[si].second()
             si++
         }
-        if (t in petFrom..petTo && t - lastStroke > 0.18f) {
-            lastStroke = t
-            strokeDir = -strokeDir
-            c.petStroke(strokeDir)
-        }
-        if (petTo > 0f && t > petTo && t < petTo + dt * 1.5f) c.endPetting()
         if (a.isDragging) {
             val k = ((t - dragFrom) / 2.5f).coerceIn(0f, 1f)
             a.dragTo(150f + 240f * k, 520f - 160f * kotlin.math.sin(k * 6.28f))
