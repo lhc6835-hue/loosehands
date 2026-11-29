@@ -2,9 +2,11 @@ package com.loosehands.pet.engine
 
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sign
 import kotlin.math.sin
 import kotlin.random.Random
@@ -13,10 +15,23 @@ import kotlin.random.Random
  * 펫의 움직임과 행동을 전부 계산하는 곳이에요. 안드로이드 코드에 의존하지 않아서
  * PC에서도 그대로 돌려 미리보기 영상을 만들 수 있어요(tools/preview).
  *
+ * 펫은 화면 테두리(바닥 → 오른쪽 벽 → 천장 → 왼쪽 벽)를 한 바퀴 이어진 길처럼 돌아다녀요.
+ * 각 면에서 "발이 닿는 방향"이 다르니까 그림 전체를 회전시켜서 그려요.
+ *  - 바닥 0°, 오른쪽 벽 -90°, 천장 -180°, 왼쪽 벽 -270°(= 90°)
+ *  - 길을 따라 +방향으로 가면 항상 펫 입장에서 "오른쪽(facing = 1)"으로 걷는 거예요.
+ *
  * 좌표는 화면 픽셀이고, (x, y)는 펫 발바닥 가운데 위치예요.
  * unit은 스프라이트 픽셀 한 칸이 화면에서 차지하는 크기(px)예요.
  */
 class PetEngine(private val rnd: Random = Random.Default) {
+
+    companion object {
+        const val FLOOR = 0
+        const val RIGHT = 1
+        const val CEILING = 2
+        const val LEFT = 3
+        val SURFACE_NAMES = arrayOf("바닥", "오른쪽 벽", "천장", "왼쪽 벽")
+    }
 
     // ── 화면 ────────────────────────────────────────────
     var unit = 12f
@@ -27,18 +42,36 @@ class PetEngine(private val rnd: Random = Random.Default) {
     var floorY = 2000f
         private set
 
-    // ── 위치/모양 ───────────────────────────────────────
-    var x = 0f
-    var y = 0f
-    /** 지금 서 있는 높이(바닥 또는 사용자가 올려둔 곳) */
-    var perchY = 0f
+    // ── 위치 ────────────────────────────────────────────
+    /** 지금 붙어 있는 면 */
+    var surface = FLOOR
         private set
+    /** 면 위에서의 위치(면이 시작하는 모서리부터 +방향 거리, px) */
+    private var s = 0f
+    /** 면에서 떨어진 높이(점프할 때) */
+    private var lift = 0f
+    /** 들려 있거나 떨어지는 중이라 면에 붙어 있지 않음 */
+    private var free = false
+
+    var x = 0f
+        private set
+    var y = 0f
+        private set
+    /** 몸 가운데(말풍선/창 위치 계산용) */
+    var centerX = 0f
+        private set
+    var centerY = 0f
+        private set
+
+    // ── 모양 ────────────────────────────────────────────
+    /** 그림 전체 회전(도) */
+    val angle = Spring(0f, k = 220f, damping = 26f)
     var facing = 1
         private set
     var pose: Pose = Sprites.FRONT
         private set
     private var eyes = Eyes.OPEN
-    /** 몸이 살짝 위아래로 들썩이는 양(칸 단위, 음수면 위로) */
+    /** 몸이 살짝 들썩이는 양(칸 단위, 음수면 위로) */
     var bob = 0f
         private set
     val sx = Spring(1f)
@@ -47,8 +80,14 @@ class PetEngine(private val rnd: Random = Random.Default) {
     /** 기울일 때 회전 중심 높이(칸 단위, 발바닥에서 위로) */
     var tiltPivot = 4f
         private set
-    /** 바닥 그림자 진하기(0~1) */
+    /** 그림자 진하기(0~1)와 위치/각도 */
     var shadow = 1f
+        private set
+    var shadowX = 0f
+        private set
+    var shadowY = 0f
+        private set
+    var shadowAngle = 0f
         private set
 
     // ── 상태 ────────────────────────────────────────────
@@ -69,6 +108,8 @@ class PetEngine(private val rnd: Random = Random.Default) {
     private var wanderLockUntil = 0f
     private var lastAutoWasIdle = false
     private var placed = false
+    private var lastPetted = -999f
+    private var walkCarry = 0f
 
     private var nextBlink = 2f
     private var blinkEnd = 0f
@@ -84,24 +125,21 @@ class PetEngine(private val rnd: Random = Random.Default) {
     // ─────────────────────────────────────────────────────
 
     fun setScreen(width: Float, top: Float, floor: Float) {
-        val oldFloor = floorY
+        val oldLen = if (placed) len(surface) else 1f
         screenW = width
         screenTop = top
         floorY = floor
         if (!placed) {
             placed = true
-            x = width * 0.5f
-            y = floor
-            perchY = floor
+            surface = FLOOR
+            s = len(FLOOR) / 2f
+        } else if (!free) {
+            s = (s / oldLen * len(surface)).coerceIn(0f, len(surface))
         } else {
-            if (abs(perchY - oldFloor) < 1f) {
-                perchY = floor
-                if (!dragging) y = floor
-            }
-            perchY = perchY.coerceIn(minY, floor)
-            x = x.coerceIn(-unit * 2, width + unit * 2)
-            y = y.coerceIn(minY, floor)
+            x = x.coerceIn(0f, width)
+            y = y.coerceIn(top, floor)
         }
+        sync()
     }
 
     fun update(dtIn: Float) {
@@ -111,8 +149,9 @@ class PetEngine(private val rnd: Random = Random.Default) {
         if (dragging) {
             updateDrag(dt)
         } else {
-            if (thinking && current !is Tinker) {
-                current?.end()
+            val cur = current
+            if (thinking && cur !is Tinker && (cur == null || cur.interruptible)) {
+                cur?.end()
                 current = Tinker(duration = 0f, untilDoneThinking = true)
             }
             val act = current ?: nextActivity().also { current = it }
@@ -137,8 +176,10 @@ class PetEngine(private val rnd: Random = Random.Default) {
             sx.step(h)
             sy.step(h)
             tilt.step(h)
+            angle.step(h)
             rem -= h
         }
+        sync()
         updateBlink()
         updateParticles(dt)
     }
@@ -161,11 +202,35 @@ class PetEngine(private val rnd: Random = Random.Default) {
         flashEyes(Eyes.HAPPY, 0.5f)
     }
 
+    /** 쓰다듬는 손길 한 번(손가락이 방향을 바꿀 때마다 불러요). dir은 손이 움직인 방향(-1/1) */
+    fun petStroke(dir: Int) {
+        if (dragging) return
+        val cur = current
+        if (cur != null && !cur.interruptible) return
+        var p = cur as? Petted
+        if (p == null) {
+            cur?.end()
+            p = Petted().also {
+                it.started = true
+                it.start()
+            }
+            current = p
+        }
+        p.stroke(dir)
+    }
+
+    fun endPetting() {
+        (current as? Petted)?.release()
+    }
+
     fun beginDrag(px: Float, py: Float) {
         wakeIfSleeping()
         current?.end()
         current = null
+        queue.clear()
         dragging = true
+        free = true
+        lift = 0f
         dragGrabX = x - px
         dragGrabY = y - py
         dragPrevX = x
@@ -174,20 +239,30 @@ class PetEngine(private val rnd: Random = Random.Default) {
         sy.value = 1.22f
         sx.value = 0.86f
         tiltPivot = 9f
+        angle.target = angleNear(0f, angle.value)
         spawnBang()
     }
 
     fun dragTo(px: Float, py: Float) {
         if (!dragging) return
-        x = px + dragGrabX
-        y = min(py + dragGrabY, floorY)
+        x = (px + dragGrabX).coerceIn(0f, screenW)
+        y = (py + dragGrabY).coerceIn(screenTop + unit * 9f, floorY)
     }
 
     fun endDrag(vx: Float, vy: Float) {
         if (!dragging) return
         dragging = false
         tilt.target = 0f
-        current = Fall(vx, vy)
+        // 벽이나 천장 가까이에서 놓으면 거기에 착 달라붙어요
+        val cx = x
+        val cy = y - unit * 4.5f
+        val grab = unit * 4.5f
+        current = when {
+            cx < grab -> Attach(LEFT, cy - screenTop - margin)
+            cx > screenW - grab -> Attach(RIGHT, floorY - margin - cy)
+            y - unit * 9f < screenTop + grab -> Attach(CEILING, screenW - margin - cx)
+            else -> Fall(vx, vy)
+        }
     }
 
     /** 클로드가 보낸 행동 목록을 실행해요 */
@@ -198,7 +273,9 @@ class PetEngine(private val rnd: Random = Random.Default) {
         queue.clear()
         queue.addAll(acts)
         val cur = current
-        if (cur != null && !dragging && cur.autonomous && (cur as? Tinker)?.untilDoneThinking != true) {
+        if (cur != null && !dragging && cur.autonomous && cur.interruptible &&
+            (cur as? Tinker)?.untilDoneThinking != true
+        ) {
             cur.end()
             current = null
         } else if (cur is Sleep) {
@@ -208,20 +285,9 @@ class PetEngine(private val rnd: Random = Random.Default) {
 
     /** 클로드에게 보낼 내 상태 한 줄 */
     fun describe(): String {
-        val fx = x / screenW
-        val fy = (y - screenTop) / max(1f, floorY - screenTop)
-        val where = when {
-            fy > 0.98f -> "바닥"
-            fy < 0.3f -> "화면 위쪽"
-            else -> "화면 중간 높이"
-        }
-        val side = when {
-            fx < 0.2f -> "왼쪽 가장자리 근처"
-            fx > 0.8f -> "오른쪽 가장자리 근처"
-            fx in 0.4f..0.6f -> "가운데"
-            fx < 0.5f -> "왼쪽"
-            else -> "오른쪽"
-        }
+        val fx = centerX / screenW
+        val fy = (centerY - screenTop) / max(1f, floorY - screenTop)
+        val where = if (free) "공중" else SURFACE_NAMES[surface]
         val mode = when {
             isSleeping -> "자는 중"
             isHidden -> "가장자리에 숨어 있는 중"
@@ -229,7 +295,8 @@ class PetEngine(private val rnd: Random = Random.Default) {
             time < wanderLockUntil -> "부탁받은 자리 근처에 있는 중"
             else -> "자유롭게 돌아다니는 중"
         }
-        return "x=%.2f y=%.2f (%s, %s), %s".format(fx, fy, side, where, mode)
+        val petted = if (time - lastPetted < 60f) ", 방금 사용자가 쓰다듬어 줬음" else ""
+        return "%s에 있음 (x=%.2f y=%.2f), %s%s".format(where, fx, fy, mode, petted)
     }
 
     // ─────────────────────────────────────────────────────
@@ -252,12 +319,83 @@ class PetEngine(private val rnd: Random = Random.Default) {
     }
 
     // ─────────────────────────────────────────────────────
-    // 내부
+    // 화면 테두리 기하
     // ─────────────────────────────────────────────────────
 
-    private val minX get() = unit * 5f
-    private val maxX get() = screenW - unit * 5f
-    private val minY get() = screenTop + unit * 12f
+    /** 모서리에서 돌아 나가는 반지름. 몸통 반쯤이라 벽에 딱 닿을 때 돌아요. */
+    private val margin get() = unit * 6f
+
+    private fun len(sf: Int) = max(1f, if (sf % 2 == 0) screenW - 2 * margin else (floorY - screenTop) - 2 * margin)
+    private fun baseAngle(sf: Int) = -90f * sf
+    private fun angleNear(base: Float, ref: Float) = base + 360f * ((ref - base) / 360f).roundToInt()
+    private fun nx(sf: Int) = when (sf) { RIGHT -> -1f; LEFT -> 1f; else -> 0f }
+    private fun ny(sf: Int) = when (sf) { FLOOR -> -1f; CEILING -> 1f; else -> 0f }
+    private fun baseX(sf: Int, v: Float) = when (sf) {
+        FLOOR -> margin + v
+        RIGHT -> screenW
+        CEILING -> screenW - margin - v
+        else -> 0f
+    }
+    private fun baseY(sf: Int, v: Float) = when (sf) {
+        FLOOR -> floorY
+        RIGHT -> floorY - margin - v
+        CEILING -> screenTop
+        else -> screenTop + margin + v
+    }
+
+    private fun sync() {
+        if (!free) {
+            val bx = baseX(surface, s)
+            val by = baseY(surface, s)
+            x = bx + nx(surface) * lift
+            y = by + ny(surface) * lift
+            shadowX = bx
+            shadowY = by
+            shadowAngle = baseAngle(surface)
+        } else {
+            shadowX = x
+            shadowY = floorY
+            shadowAngle = 0f
+        }
+        val a = Math.toRadians(angle.value.toDouble())
+        val k = unit * 4.5f * sy.value
+        centerX = x + sin(a).toFloat() * k
+        centerY = y - cos(a).toFloat() * k
+    }
+
+    /** 펫 기준 좌표(오른쪽 +x, 아래 +y)를 화면 좌표로 */
+    private fun localX(lx: Float, ly: Float): Float {
+        val a = Math.toRadians(angle.value.toDouble())
+        return x + lx * cos(a).toFloat() - ly * sin(a).toFloat()
+    }
+
+    private fun localY(lx: Float, ly: Float): Float {
+        val a = Math.toRadians(angle.value.toDouble())
+        return y + lx * sin(a).toFloat() + ly * cos(a).toFloat()
+    }
+
+    private fun rotX(vx: Float, vy: Float): Float {
+        val a = Math.toRadians(angle.value.toDouble())
+        return vx * cos(a).toFloat() - vy * sin(a).toFloat()
+    }
+
+    private fun rotY(vx: Float, vy: Float): Float {
+        val a = Math.toRadians(angle.value.toDouble())
+        return vx * sin(a).toFloat() + vy * cos(a).toFloat()
+    }
+
+    /** 테두리 한 바퀴 위의 위치 */
+    private fun perimeterPos(sf: Int, v: Float): Float {
+        var o = 0f
+        for (i in 0 until sf) o += len(i)
+        return o + v
+    }
+
+    private val perimeter get() = (0..3).fold(0f) { acc, i -> acc + len(i) }
+
+    // ─────────────────────────────────────────────────────
+    // 내부
+    // ─────────────────────────────────────────────────────
 
     private fun Random.range(a: Float, b: Float) = a + nextFloat() * (b - a)
 
@@ -281,8 +419,8 @@ class PetEngine(private val rnd: Random = Random.Default) {
     }
 
     private fun wakeIfSleeping(): Boolean {
-        val s = current as? Sleep ?: return false
-        s.wake()
+        val sl = current as? Sleep ?: return false
+        sl.wake()
         return true
     }
 
@@ -300,29 +438,37 @@ class PetEngine(private val rnd: Random = Random.Default) {
         val canWander = roaming && time >= wanderLockUntil
         val r = rnd.nextFloat()
         return when {
-            canWander && r < 0.36f -> Walk(randomX(), run = rnd.nextFloat() < 0.12f)
-            r < 0.50f -> Hop(count = if (rnd.nextFloat() < 0.3f) 2 else 1)
-            r < 0.63f -> Look()
-            r < 0.82f -> Tinker(rnd.range(2.5f, 5f))
-            r < 0.88f -> Sleep(rnd.range(8f, 18f))
-            canWander && r < 0.93f -> Peek(null, rnd.range(4f, 8f))
+            canWander && r < 0.38f -> randomTravel()
+            r < 0.48f -> Hop(count = if (rnd.nextFloat() < 0.3f) 2 else 1)
+            r < 0.59f -> Look()
+            r < 0.76f -> Tinker(rnd.range(2.5f, 5f))
+            r < 0.82f -> Sleep(rnd.range(8f, 18f))
+            canWander && surface != FLOOR && r < 0.88f -> Drop()
+            canWander && surface == FLOOR && r < 0.91f -> Peek(null, rnd.range(4f, 8f))
             else -> Idle(rnd.range(2f, 4f))
         }
     }
 
-    private fun randomX(): Float {
-        val lo = minX
-        val hi = max(lo + 1f, maxX)
-        var t = rnd.range(lo, hi)
-        if (abs(t - x) < screenW * 0.15f) t = if (x < screenW / 2) min(hi, x + screenW * 0.3f) else max(lo, x - screenW * 0.3f)
-        return t
+    /** 테두리 아무 데나 골라서 가기. 바닥을 제일 좋아하고 천장은 가끔 가요. */
+    private fun randomTravel(): Activity {
+        val r = rnd.nextFloat()
+        val sf = when {
+            r < 0.45f -> FLOOR
+            r < 0.65f -> LEFT
+            r < 0.85f -> RIGHT
+            else -> CEILING
+        }
+        var v = rnd.range(0f, len(sf))
+        if (sf == surface && abs(v - s) < len(sf) * 0.2f) v = if (s < len(sf) / 2) len(sf) * 0.8f else len(sf) * 0.2f
+        val dist = abs(perimeterPos(sf, v) - perimeterPos(surface, s))
+        return Travel(sf, v, run = min(dist, perimeter - dist) > screenW * 0.9f && rnd.nextFloat() < 0.4f)
     }
 
     private fun toActivities(c: PetCommand): List<Activity> {
         val h = floorY - screenTop
         return when (c.type) {
-            "move_to" -> listOfNotNull(moveTo(c.x?.let { it * screenW } ?: x, c.y?.let { screenTop + it * h } ?: perchY))
-            "move_by" -> listOfNotNull(moveTo(x + (c.dx ?: 0f) * screenW, perchY + (c.dy ?: 0f) * h))
+            "move_to" -> listOfNotNull(travelToPoint(c.x?.let { it * screenW } ?: centerX, c.y?.let { screenTop + it * h } ?: centerY))
+            "move_by" -> listOfNotNull(travelToPoint(centerX + (c.dx ?: 0f) * screenW, centerY + (c.dy ?: 0f) * h))
             "hop" -> listOf(Hop(count = 1))
             "dance" -> listOf(Hop(count = 4, height = 6f, dance = true))
             "look_around" -> listOf(Look())
@@ -331,8 +477,14 @@ class PetEngine(private val rnd: Random = Random.Default) {
             "wake_up" -> { wakeIfSleeping(); emptyList() }
             "hide" -> {
                 wanderLockUntil = time + 180f
-                listOf(Peek(c.side, if (roaming) 25f else Float.MAX_VALUE))
+                val left = when (c.side) {
+                    "left" -> true
+                    "right" -> false
+                    else -> centerX < screenW / 2
+                }
+                listOf(Travel(FLOOR, if (left) 0f else len(FLOOR), run = false), Peek(if (left) "left" else "right", if (roaming) 25f else Float.MAX_VALUE))
             }
+            "drop" -> if (surface != FLOOR && !free) listOf(Drop()) else emptyList()
             "surprised" -> listOf(Surprised())
             "greet" -> listOf(Hop(count = 1, height = 5f, happy = true))
             "stay" -> { roaming = false; emptyList() }
@@ -341,16 +493,23 @@ class PetEngine(private val rnd: Random = Random.Default) {
         }
     }
 
-    private fun moveTo(tx: Float, ty: Float): Activity? {
+    /** 화면의 한 점에서 가장 가까운 테두리 자리로 가요. 비슷하면 지금 있는 면을 그대로 써요. */
+    private fun travelToPoint(px: Float, py: Float): Activity? {
         wanderLockUntil = time + 180f
-        val cx = tx.coerceIn(minX, maxX)
-        val cy = ty.coerceIn(minY, floorY)
-        if (abs(cx - x) < unit && abs(cy - perchY) < unit) return null
-        return if (abs(cy - perchY) < unit * 3f) {
-            Walk(cx, run = abs(cx - x) > screenW * 0.45f)
-        } else {
-            Hop(toX = cx, toY = cy, count = 1, height = 10f)
-        }
+        val qx = px.coerceIn(0f, screenW)
+        val qy = py.coerceIn(screenTop, floorY)
+        val d = floatArrayOf(floorY - qy, screenW - qx, qy - screenTop, qx)
+        var best = if (free) FLOOR else surface
+        for (i in 0..3) if (d[i] < d[best] - unit) best = i
+        val v = when (best) {
+            FLOOR -> qx - margin
+            RIGHT -> floorY - margin - qy
+            CEILING -> screenW - margin - qx
+            else -> qy - screenTop - margin
+        }.coerceIn(0f, len(best))
+        if (best == surface && abs(v - s) < unit) return null
+        val dist = abs(perimeterPos(best, v) - perimeterPos(surface, s))
+        return Travel(best, v, run = min(dist, perimeter - dist) > screenW * 0.45f)
     }
 
     // ── 드래그 ──────────────────────────────────────────
@@ -385,45 +544,43 @@ class PetEngine(private val rnd: Random = Random.Default) {
                 it.remove()
                 continue
             }
-            p.vy += p.gravity * dt
+            p.vx += p.gx * dt
+            p.vy += p.gy * dt
             p.x += p.vx * dt
             p.y += p.vy * dt
         }
     }
 
-    private fun spawnSparks(px: Float, py: Float) {
-        repeat(3) {
-            particles.add(
-                Particle(
-                    px, py,
-                    rnd.range(-14f, 14f) * unit, rnd.range(-26f, -14f) * unit,
-                    0.32f, Particle.SPARK, gravity = 160f * unit,
-                ),
-            )
-        }
-    }
-
-    private fun spawnZ() {
+    /** 펫 기준 위치/속도/중력으로 파티클 만들기 */
+    private fun emit(lx: Float, ly: Float, lvx: Float, lvy: Float, life: Float, kind: Int, lg: Float = 0f) {
         particles.add(
             Particle(
-                x + facing * unit * 3.5f, y - unit * 8.5f,
-                unit * 2.2f, -unit * 4.5f, 2.2f, Particle.Z,
+                localX(lx, ly), localY(lx, ly),
+                rotX(lvx, lvy), rotY(lvx, lvy),
+                life, kind,
+                gx = rotX(0f, lg), gy = rotY(0f, lg),
             ),
         )
     }
 
-    private fun spawnBang() {
-        particles.add(Particle(x + unit * 4.5f, y - unit * 12f, 0f, -unit * 2f, 0.55f, Particle.BANG))
+    private fun spawnSparks() {
+        repeat(3) {
+            emit(
+                facing * unit * 8.5f * sx.value, -unit * 0.5f,
+                rnd.range(-14f, 14f) * unit, rnd.range(-26f, -14f) * unit,
+                0.32f, Particle.SPARK, lg = 160f * unit,
+            )
+        }
     }
 
-    private fun spawnHeart() {
-        particles.add(Particle(x, y - unit * (pose.height + 3f), 0f, -unit * 4f, 1.1f, Particle.HEART))
-    }
+    private fun spawnZ() = emit(facing * unit * 3.5f, -unit * 8.5f, unit * 2.2f * facing, -unit * 4.5f, 2.2f, Particle.Z)
+
+    private fun spawnBang() = emit(unit * 4.5f, -unit * 12f, 0f, -unit * 2f, 0.55f, Particle.BANG)
+
+    private fun spawnHeart() = emit(0f, -unit * (pose.height + 3f), 0f, -unit * 4f, 1.1f, Particle.HEART)
 
     private fun spawnDust() {
-        for (s in intArrayOf(-1, 1)) {
-            particles.add(Particle(x + s * unit * 4f, y - unit * 0.5f, s * unit * 10f, -unit * 3f, 0.35f, Particle.DUST, gravity = 20f * unit))
-        }
+        for (d in intArrayOf(-1, 1)) emit(d * unit * 4f, -unit * 0.5f, d * unit * 10f, -unit * 3f, 0.35f, Particle.DUST, lg = 20f * unit)
     }
 
     // ─────────────────────────────────────────────────────
@@ -434,6 +591,8 @@ class PetEngine(private val rnd: Random = Random.Default) {
         var started = false
         var autonomous = false
         var t = 0f
+        /** 중간에 끊어도 되는지(모서리 돌기, 떨어지기 같은 건 끝까지 해야 해요) */
+        open val interruptible = true
         open fun start() {}
         /** true를 돌려주면 끝 */
         abstract fun step(dt: Float): Boolean
@@ -450,6 +609,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
         override fun start() {
             tiltPivot = 4f
             shadow = 1f
+            lift = 0f
         }
         override fun step(dt: Float): Boolean {
             val glancing = glanceAt >= 0f && t in glanceAt..(glanceAt + 0.7f)
@@ -462,19 +622,61 @@ class PetEngine(private val rnd: Random = Random.Default) {
         }
     }
 
-    /** 옆모습으로 걷기 / 뛰기 */
-    inner class Walk(private val tx: Float, private val run: Boolean) : Activity() {
+    /** 테두리를 따라 목적지까지 가는 길을 짜서 걷기/모서리 돌기를 줄줄이 넣어요 */
+    inner class Travel(private val toSf: Int, private val toS: Float, private val run: Boolean) : Activity() {
+        override fun step(dt: Float): Boolean {
+            val plan = ArrayList<Activity>()
+            val target = toS.coerceIn(0f, len(toSf))
+            if (toSf == surface) {
+                plan.add(Walk(target, run))
+            } else {
+                val pc = perimeterPos(surface, s)
+                val pt = perimeterPos(toSf, target)
+                var fwd = pt - pc
+                if (fwd < 0f) fwd += perimeter
+                val dir = if (fwd <= perimeter - fwd) 1 else -1
+                var cur = surface
+                var guard = 0
+                while (cur != toSf && guard++ < 4) {
+                    plan.add(Walk(if (dir > 0) len(cur) else 0f, run, chain = true))
+                    plan.add(Corner(dir, run))
+                    cur = (cur + dir + 4) % 4
+                }
+                plan.add(Walk(target, run))
+            }
+            for (a in plan) a.autonomous = autonomous
+            for (a in plan.asReversed()) queue.addFirst(a)
+            return true
+        }
+    }
+
+    /** 지금 면 위에서 걷기 / 뛰기 */
+    inner class Walk(
+        private val target: Float,
+        private val run: Boolean,
+        private val chain: Boolean = false,
+        private val allowOver: Boolean = false,
+    ) : Activity() {
         private var dir = 0
         private var v = 0f
         private var traveled = 0f
         private var turnLeft = 0f
         private var settle = -1f
+        private var tgt = 0f
         override fun start() {
-            dir = sign(tx - x).toInt()
-            turnLeft = if (dir != facing) 0.16f else 0.06f
+            tgt = if (allowOver) target else target.coerceIn(0f, len(surface))
+            dir = if (abs(tgt - s) < 0.5f) 0 else sign(tgt - s).toInt()
+            turnLeft = when {
+                dir != facing -> 0.16f
+                walkCarry > 0f -> 0f
+                else -> 0.04f
+            }
             turn(dir)
+            v = walkCarry
+            walkCarry = 0f
             tiltPivot = 4f
             shadow = 1f
+            lift = 0f
         }
         override fun step(dt: Float): Boolean {
             if (dir == 0) return true
@@ -490,21 +692,26 @@ class PetEngine(private val rnd: Random = Random.Default) {
                 tilt.target = 0f
                 return settle > 0.3f
             }
-            val maxV = (if (run) 26f else 10f) * unit
-            val remaining = abs(tx - x)
-            val targetV = min(maxV, remaining * 5f + unit * 2f)
+            val climb = if (surface == FLOOR) 1f else 0.75f
+            val maxV = (if (run) 26f else 10f) * unit * climb
+            val remaining = abs(tgt - s)
+            val targetV = if (chain) maxV else min(maxV, remaining * 5f + unit * 2f)
             v += (targetV - v) * min(1f, dt * 7f)
             val stepLen = min(remaining, v * dt)
-            x += dir * stepLen
+            s += dir * stepLen
             traveled += stepLen
             val stride = unit * (if (run) 1.5f else 1.15f)
             val cycle = traveled / stride
             pose = Sprites.SIDE_WALK[floor(cycle).toInt().mod(4)]
-            val s = sin(cycle * PI.toFloat() / 2f)
-            bob = -0.35f * s * s
-            tilt.target = if (run) dir * 5f else dir * 1.5f
+            val sn = sin(cycle * PI.toFloat() / 2f)
+            bob = -0.35f * sn * sn
+            tilt.target = dir * (if (run) 5f else 1.5f)
             if (remaining - stepLen < 0.5f) {
-                x = tx
+                s = tgt
+                if (chain) {
+                    walkCarry = v
+                    return true
+                }
                 settle = 0f
                 sx.value = 1.1f
                 sy.value = 0.9f
@@ -513,10 +720,56 @@ class PetEngine(private val rnd: Random = Random.Default) {
         }
     }
 
-    /** 점프: 웅크리기 → 팔 들고 쭉 늘어나며 도약 → 공중 → 찌그러지며 착지 */
+    /** 안쪽 모서리에서 몸을 90도 돌려 옆 면으로 넘어가기 */
+    inner class Corner(private val dir: Int, private val run: Boolean) : Activity() {
+        override val interruptible = false
+        private var from = 0
+        private var to = 0
+        private var cx = 0f
+        private var cy = 0f
+        private var a0 = 0f
+        private var a1 = 0f
+        private var dur = 0.4f
+        override fun start() {
+            from = surface
+            to = if (dir > 0) (from + 1) % 4 else (from + 3) % 4
+            val sEnd = if (dir > 0) len(from) else 0f
+            cx = baseX(from, sEnd) + nx(from) * margin
+            cy = baseY(from, sEnd) + ny(from) * margin
+            a0 = angleNear(baseAngle(from), angle.value)
+            a1 = a0 + if (dir > 0) -90f else 90f
+            dur = if (run) 0.26f else 0.42f
+            free = true
+            lift = 0f
+            shadow = 0f
+            tilt.target = 0f
+            turn(dir)
+        }
+        override fun step(dt: Float): Boolean {
+            val p = min(1f, t / dur)
+            val e = p * p * (3f - 2f * p)
+            val a = a0 + (a1 - a0) * e
+            angle.value = a
+            angle.target = a
+            angle.velocity = 0f
+            val r = Math.toRadians(a.toDouble())
+            x = cx - sin(r).toFloat() * margin
+            y = cy + cos(r).toFloat() * margin
+            pose = Sprites.SIDE_WALK[(t * 9f).toInt() % 4]
+            bob = 0f
+            if (p >= 1f) {
+                surface = to
+                s = if (dir > 0) 0f else len(to)
+                free = false
+                shadow = 1f
+                return true
+            }
+            return false
+        }
+    }
+
+    /** 점프: 웅크리기 → 팔 들고 쭉 늘어나며 도약 → 공중 → 찌그러지며 착지 (어느 면에서든) */
     inner class Hop(
-        private val toX: Float? = null,
-        private val toY: Float? = null,
         private var count: Int = 1,
         private val height: Float = 8f,
         private val dance: Boolean = false,
@@ -524,16 +777,13 @@ class PetEngine(private val rnd: Random = Random.Default) {
     ) : Activity() {
         private var phase = 0 // 0 웅크림, 1 공중, 2 착지
         private var pt = 0f
-        private var x0 = 0f
-        private var y0 = 0f
-        private var tx = 0f
-        private var ty = 0f
-        private var dur = 0.5f
         private var first = true
         private var hearted = false
+        private val dur = 0.5f
 
         override fun start() {
             tiltPivot = 4f
+            lift = 0f
             enterCrouch()
         }
 
@@ -547,22 +797,16 @@ class PetEngine(private val rnd: Random = Random.Default) {
         private fun launch() {
             phase = 1
             pt = 0f
-            x0 = x
-            y0 = y
-            tx = toX ?: x
-            ty = toY ?: perchY
-            val dist = abs(tx - x0) + abs(ty - y0)
-            dur = (0.5f + 0.35f * dist / max(1f, screenW)).coerceAtMost(1.0f)
+            hearted = false
             sx.target = 1f
             sy.target = 1f
             sx.value = 0.8f
             sy.value = 1.32f
-            hearted = false
             if (dance) facing = -facing
-            if (tx != x0) facing = if (tx > x0) 1 else -1
         }
 
         override fun step(dt: Float): Boolean {
+            if (free) return true
             pt += dt
             when (phase) {
                 0 -> {
@@ -573,16 +817,15 @@ class PetEngine(private val rnd: Random = Random.Default) {
                 }
                 1 -> {
                     val p = min(1f, pt / dur)
-                    val h = unit * height + max(0f, y0 - ty) * 0.35f
-                    x = x0 + (tx - x0) * p
-                    y = y0 + (ty - y0) * p - 4f * h * p * (1f - p)
+                    val h = unit * height
+                    lift = 4f * h * p * (1f - p)
                     pose = if (p < 0.62f) Sprites.ARMS_UP else Sprites.ARMS_MID
                     eyes = when {
                         happy || dance -> Eyes.HAPPY
                         p < 0.3f -> Eyes.TALL
                         else -> Eyes.OPEN
                     }
-                    shadow = (1f - (perchY - y) / (unit * 14f)).coerceIn(0.25f, 1f)
+                    shadow = (1f - lift / (unit * 14f)).coerceIn(0.25f, 1f)
                     if (dance) tilt.target = sin(p * PI.toFloat()) * 10f * facing
                     // 하트는 제일 높이 올라갔을 때 머리 위에서 퐁
                     if ((dance || happy) && !hearted && p >= 0.5f) {
@@ -590,9 +833,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
                         spawnHeart()
                     }
                     if (p >= 1f) {
-                        x = tx
-                        y = ty
-                        perchY = ty
+                        lift = 0f
                         phase = 2
                         pt = 0f
                         sx.value = 1.34f
@@ -619,6 +860,9 @@ class PetEngine(private val rnd: Random = Random.Default) {
             }
             return false
         }
+        override fun end() {
+            lift = 0f
+        }
     }
 
     /** 두리번두리번 */
@@ -626,7 +870,6 @@ class PetEngine(private val rnd: Random = Random.Default) {
         private val seq = listOf(1 to 0.9f, 0 to 0.35f, -1 to 0.9f, 0 to 0.3f)
         private val baseDir = facing
         private var idx = -1
-        private var acc = 0f
         override fun start() {
             tiltPivot = 4f
             shadow = 1f
@@ -646,7 +889,6 @@ class PetEngine(private val rnd: Random = Random.Default) {
             }
             pose = if (seq[i].first == 0) Sprites.FRONT else Sprites.THREE_Q
             eyes = Eyes.OPEN
-            acc += dt
             return false
         }
     }
@@ -701,7 +943,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
                         if (frame == 2 && lastFrame != 2) {
                             sy.value = 0.9f
                             sx.value = 1.06f
-                            spawnSparks(x + facing * unit * 8.5f * sx.value, y - unit * 0.5f)
+                            spawnSparks()
                         }
                         lastFrame = frame
                         pose = Sprites.SIDE_HAMMER[frame]
@@ -765,7 +1007,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
         }
     }
 
-    /** 화면 가장자리에 반쯤 숨어서 빼꼼 */
+    /** 바닥 끝에서 화면 밖으로 반쯤 숨어서 빼꼼 */
     inner class Peek(private val side: String?, private val duration: Float) : Activity() {
         private var walk: Walk? = null
         var hiding = false
@@ -776,12 +1018,13 @@ class PetEngine(private val rnd: Random = Random.Default) {
             left = when (side) {
                 "left" -> true
                 "right" -> false
-                else -> x < screenW / 2
+                else -> s < len(FLOOR) / 2
             }
-            val edge = if (left) unit * 0.5f else screenW - unit * 0.5f
-            walk = Walk(edge, run = abs(edge - x) > screenW * 0.45f).also { it.started = true; it.start() }
+            val edge = if (left) -margin + unit * 0.5f else len(FLOOR) + margin - unit * 0.5f
+            walk = Walk(edge, run = false, allowOver = true).also { it.started = true; it.start() }
         }
         override fun step(dt: Float): Boolean {
+            if (surface != FLOOR || free) return true
             val w = walk
             if (w != null) {
                 if (w.update(dt)) {
@@ -795,15 +1038,14 @@ class PetEngine(private val rnd: Random = Random.Default) {
             pose = Sprites.THREE_Q
             eyes = Eyes.OPEN
             // 가끔 고개를 쏙 내밀었다 넣어요
-            val peek = sin(hideT * 0.9f)
-            bob = if (peek > 0.85f) -0.5f else 0f
+            bob = if (sin(hideT * 0.9f) > 0.85f) -0.5f else 0f
             return hideT >= duration
         }
         override fun end() {
             hiding = false
             bob = 0f
-            // 너무 가장자리에 남지 않게 살짝 안쪽으로
-            if (x < minX || x > maxX) queue.addFirst(Walk(x.coerceIn(minX, maxX), run = false))
+            // 화면 밖에 걸쳐 있으면 안쪽으로 한 발 나와요
+            if (!free && (s < 0f || s > len(surface))) queue.addFirst(Walk(s.coerceIn(0f, len(surface)), run = false))
         }
     }
 
@@ -823,13 +1065,38 @@ class PetEngine(private val rnd: Random = Random.Default) {
         }
     }
 
+    /** 벽이나 천장에서 손을 놓고 바닥으로 떨어지기 */
+    inner class Drop : Activity() {
+        override val interruptible = false
+        override fun start() {
+            sy.value = 1.2f
+            sx.value = 0.85f
+            spawnBang()
+        }
+        override fun step(dt: Float): Boolean {
+            pose = Sprites.ARMS_UP
+            eyes = Eyes.TALL
+            if (t < 0.3f) return false
+            val push = unit * 8f
+            current = Fall(nx(surface) * push, ny(surface) * push).also {
+                it.started = true
+                it.start()
+            }
+            return false
+        }
+    }
+
     /** 내려놓았을 때 떨어지기 */
     inner class Fall(vx0: Float, vy0: Float) : Activity() {
+        override val interruptible = false
         private var vx = vx0.coerceIn(-unit * 45f, unit * 45f)
         private var vy = vy0.coerceIn(-unit * 60f, unit * 60f)
         private var landed = -1f
         override fun start() {
+            free = true
+            lift = 0f
             tiltPivot = 4f
+            angle.target = angleNear(0f, angle.value)
         }
         override fun step(dt: Float): Boolean {
             if (landed >= 0f) {
@@ -843,23 +1110,115 @@ class PetEngine(private val rnd: Random = Random.Default) {
             vx *= (1f - min(1f, dt * 0.8f))
             x += vx * dt
             y += vy * dt
-            if (x < minX) { x = minX; vx = -vx * 0.5f }
-            if (x > maxX) { x = maxX; vx = -vx * 0.5f }
+            if (x < margin) { x = margin; vx = -vx * 0.5f }
+            if (x > screenW - margin) { x = screenW - margin; vx = -vx * 0.5f }
             if (abs(vx) > unit * 3f) facing = if (vx > 0) 1 else -1
             pose = if (vy < 0f) Sprites.ARMS_UP else Sprites.ARMS_MID
             eyes = Eyes.TALL
             tilt.target = (vx / unit * 0.5f).coerceIn(-20f, 20f)
             shadow = (1f - (floorY - y) / (unit * 30f)).coerceIn(0f, 1f)
             if (y >= floorY) {
-                y = floorY
-                perchY = floorY
+                surface = FLOOR
+                s = (x - margin).coerceIn(0f, len(FLOOR))
+                free = false
+                lift = 0f
                 val impact = min(1f, vy / (unit * 90f))
                 sx.value = 1.15f + 0.3f * impact
                 sy.value = 0.82f - 0.2f * impact
                 tilt.target = 0f
                 landed = 0f
+                sync()
                 spawnDust()
             }
+            return false
+        }
+    }
+
+    /** 벽/천장 가까이에서 놓았을 때 착 달라붙기 */
+    inner class Attach(private val sf: Int, sv: Float) : Activity() {
+        override val interruptible = false
+        private val v = sv.coerceIn(0f, len(sf))
+        private var x0 = 0f
+        private var y0 = 0f
+        private var stuck = -1f
+        override fun start() {
+            x0 = x
+            y0 = y
+            free = true
+            angle.target = angleNear(baseAngle(sf), angle.value)
+            tiltPivot = 4f
+        }
+        override fun step(dt: Float): Boolean {
+            if (stuck >= 0f) {
+                stuck += dt
+                pose = Sprites.FRONT
+                eyes = Eyes.OPEN
+                return stuck > 0.3f
+            }
+            val p = min(1f, t / 0.18f)
+            x = x0 + (baseX(sf, v) - x0) * p
+            y = y0 + (baseY(sf, v) - y0) * p
+            pose = Sprites.ARMS_UP
+            eyes = Eyes.TALL
+            shadow = 0f
+            if (p >= 1f) {
+                surface = sf
+                s = v
+                free = false
+                lift = 0f
+                sx.value = 1.2f
+                sy.value = 0.8f
+                shadow = 1f
+                stuck = 0f
+                spawnDust()
+            }
+            return false
+        }
+    }
+
+    /** 쓰다듬어 줄 때: 눈을 ^^ 하고 손 쪽으로 몸을 기울여요 */
+    inner class Petted : Activity() {
+        private var last = 0f
+        private var strokes = 0
+        private var outro = -1f
+        fun stroke(dir: Int) {
+            last = t
+            strokes++
+            lastPetted = time
+            tilt.target = dir * 9f
+            sx.value = 1.1f
+            sy.value = 0.88f
+            if (strokes % 3 == 1) spawnHeart()
+        }
+        fun release() {
+            if (outro < 0f) outro = 0f
+        }
+        override fun start() {
+            tiltPivot = 1.5f
+            shadow = 1f
+            lift = 0f
+        }
+        override fun step(dt: Float): Boolean {
+            if (outro < 0f && t - last > 0.9f) outro = 0f
+            if (outro >= 0f) {
+                outro += dt
+                pose = Sprites.FRONT
+                eyes = Eyes.HAPPY
+                tilt.target = 0f
+                sy.target = 1f
+                sx.target = 1f
+                if (outro > 0.7f) {
+                    // 많이 쓰다듬어 주면 신나서 콩
+                    if (strokes >= 6) queue.addFirst(Hop(count = 1, height = 5f, happy = true))
+                    return true
+                }
+                return false
+            }
+            pose = Sprites.FRONT_CROUCH
+            eyes = Eyes.HAPPY
+            sy.target = 0.93f
+            sx.target = 1.05f
+            tilt.target *= max(0f, 1f - dt * 3f)
             return false
         }
     }
@@ -933,7 +1292,8 @@ class Particle(
     var vy: Float,
     val maxLife: Float,
     val kind: Int,
-    val gravity: Float = 0f,
+    val gx: Float = 0f,
+    val gy: Float = 0f,
 ) {
     var life = 0f
     val progress get() = life / maxLife

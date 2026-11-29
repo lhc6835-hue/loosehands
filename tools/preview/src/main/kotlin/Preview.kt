@@ -19,45 +19,55 @@ private val COLORS = arrayOf(Color(0xD97656), Color(0xBC664A), Color(0x8A8A8A), 
 
 fun main(args: Array<String>) {
     val out = File(args.getOrElse(0) { "preview-frames" }).apply { mkdirs() }
-    val W = 720
-    val H = 300
+    val W = 540
+    val H = 960
     val fps = 30
     val e = PetEngine(Random(7))
     e.unit = 11f
-    e.setScreen(W.toFloat(), 0f, H - 34f)
+    val top = 40f
+    val floor = H - 30f
+    e.setScreen(W.toFloat(), top, floor)
 
     var label = "가만히"
+    fun cmd(vararg c: PetCommand) = e.command(c.toList())
+    var pettingFrom = -1f
+    var pettingTo = -1f
+    var dragFrom = -1f
     val script = listOf<Pair<Float, () -> Unit>>(
-        0.0f to { e.command(listOf(PetCommand("stay"))); label = "가만히 숨쉬기 + 깜빡" },
-        2.0f to { e.command(listOf(PetCommand("hop"))); label = "점프" },
-        3.6f to { e.command(listOf(PetCommand("look_around"))); label = "두리번" },
-        6.4f to { e.command(listOf(PetCommand("tinker", seconds = 4.5f))); label = "망치질" },
-        12.0f to { e.command(listOf(PetCommand("move_by", dx = -0.3f, dy = 0f))); label = "\"좀 옆으로 가봐\" → 걷기" },
-        15.5f to { e.thinking = true; label = "생각 중 (대답 기다리는 동안)" },
-        19.0f to { e.thinking = false; e.command(listOf(PetCommand("greet"))); label = "반갑게" },
-        20.5f to { e.command(listOf(PetCommand("move_to", x = 0.8f, y = null))); label = "\"오른쪽 끝으로 가\" → 뛰기" },
-        23.5f to { e.command(listOf(PetCommand("dance"))); label = "춤" },
-        27.0f to { e.command(listOf(PetCommand("sleep", seconds = 4f))); label = "쿨쿨" },
-        32.5f to { e.command(listOf(PetCommand("surprised"))); label = "깜짝" },
-        33.6f to { e.beginDrag(e.x, e.y - 50f); label = "집어 들기 → 던지기" },
-        35.2f to { e.endDrag(520f, -380f) },
-        37.6f to { e.command(listOf(PetCommand("hide", side = "left"))); label = "\"좀 숨어 있어\" → 가장자리에 빼꼼" },
+        0.0f to { cmd(PetCommand("stay")); label = "가만히 숨쉬기 + 깜빡" },
+        1.5f to { cmd(PetCommand("hop")); label = "점프" },
+        3.0f to { cmd(PetCommand("move_to", x = 1f, y = 0.45f)); label = "\"오른쪽 벽으로 가\" → 모서리에서 벽 타기" },
+        9.0f to { cmd(PetCommand("tinker", seconds = 3f)); label = "벽에서 망치질" },
+        13.0f to { cmd(PetCommand("move_to", x = 0.45f, y = 0f)); label = "\"천장으로 올라가\"" },
+        19.0f to { label = "쓰다듬기"; pettingFrom = 19.2f; pettingTo = 21.6f },
+        23.5f to { cmd(PetCommand("move_to", x = 0f, y = 0.6f)); label = "\"왼쪽 벽으로\"" },
+        30.5f to { cmd(PetCommand("drop")); label = "\"내려와\" → 손 놓고 떨어지기" },
+        33.0f to { label = "집어서 오른쪽 벽 가까이 놓기 → 착 붙기"; dragFrom = 33.0f; e.beginDrag(e.x, e.y - 40f) },
+        35.0f to { e.endDrag(0f, 0f) },
+        37.0f to { cmd(PetCommand("move_to", x = 0.5f, y = 1f)); label = "\"바닥으로 와\"" },
+        44.0f to { cmd(PetCommand("dance")); label = "춤" },
     )
-    val total = 43f
+    val total = 48f
     var si = 0
-    var dragStart = 0f
     var frame = 0
     var t = 0f
     val dt = 1f / fps
+    var lastStroke = 0f
+    var strokeDir = 1
     while (t < total) {
         while (si < script.size && script[si].first <= t) {
             script[si].second()
-            if (label.startsWith("집어")) dragStart = t
             si++
         }
+        if (t in pettingFrom..pettingTo && t - lastStroke > 0.18f) {
+            lastStroke = t
+            strokeDir = -strokeDir
+            e.petStroke(strokeDir)
+        }
+        if (pettingTo > 0f && t > pettingTo && t < pettingTo + dt * 1.5f) e.endPetting()
         if (e.isDragging) {
-            val k = (t - dragStart)
-            e.dragTo(380f + 120f * kotlin.math.sin(k * 3.2f), 120f + 30f * kotlin.math.cos(k * 4f))
+            val k = ((t - dragFrom) / 2f).coerceIn(0f, 1f)
+            e.dragTo(200f + (W - 200f) * k, 500f - 120f * kotlin.math.sin(k * 3.14f))
         }
         e.update(dt)
         val img = BufferedImage(W, H, BufferedImage.TYPE_INT_RGB)
@@ -66,7 +76,7 @@ fun main(args: Array<String>) {
         g.fillRect(0, 0, W, H)
         g.color = Color(0xE7E1DB)
         g.stroke = BasicStroke(2f)
-        g.drawLine(0, (H - 34 + 1), W, (H - 34 + 1))
+        g.drawRect(0, top.toInt(), W - 1, (floor - top).toInt())
         draw(g, e)
         g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
         g.color = Color(0x8A6F62)
@@ -87,10 +97,15 @@ private fun draw(g: Graphics2D, e: PetEngine) {
         val w = 4.2f * u * (0.55f + 0.45f * e.shadow) * abs(e.sx.value)
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
         g.color = Color(0, 0, 0, (38 * e.shadow).toInt())
-        g.fill(Ellipse2D.Float(e.x - w, e.perchY - 0.45f * u, 2 * w, 0.9f * u))
+        g.translate(e.shadowX.toDouble(), e.shadowY.toDouble())
+        g.rotate(Math.toRadians(e.shadowAngle.toDouble()))
+        g.fill(Ellipse2D.Float(-w, -0.45f * u, 2 * w, 0.9f * u))
+        g.transform = base
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_OFF)
     }
-    g.translate(e.x.toDouble(), (e.y + e.bob * u).toDouble())
+    g.translate(e.x.toDouble(), e.y.toDouble())
+    g.rotate(Math.toRadians(e.angle.value.toDouble()))
+    g.translate(0.0, (e.bob * u).toDouble())
     g.rotate(Math.toRadians(e.tilt.value.toDouble()), 0.0, (-e.tiltPivot * u).toDouble())
     g.scale((e.sx.value * e.facing).toDouble(), e.sy.value.toDouble())
     val seam = 0.7f / maxOf(0.3f, minOf(abs(e.sx.value), abs(e.sy.value)))

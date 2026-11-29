@@ -40,12 +40,18 @@ object PetPainter {
         if (e.shadow > 0.02f) {
             val w = 4.2f * u * (0.55f + 0.45f * e.shadow) * abs(e.sx.value)
             shadowPaint.alpha = (38 * e.shadow).toInt()
-            val sy = e.perchY - oy
-            c.drawOval(fx - w, sy - 0.45f * u, fx + w, sy + 0.45f * u, shadowPaint)
+            c.save()
+            c.translate(e.shadowX - ox, e.shadowY - oy)
+            c.rotate(e.shadowAngle)
+            c.drawOval(-w, -0.45f * u, w, 0.45f * u, shadowPaint)
+            c.restore()
         }
 
+        // 붙어 있는 면에 맞게 통째로 돌리고, 그 안에서 들썩임/기울기/찌그러짐을 줘요
         c.save()
-        c.translate(fx, fy + e.bob * u)
+        c.translate(fx, fy)
+        c.rotate(e.angle.value)
+        c.translate(0f, e.bob * u)
         c.rotate(e.tilt.value, 0f, -e.tiltPivot * u)
         c.scale(e.sx.value * e.facing, e.sy.value)
         // 칸 사이에 실금이 보이지 않도록 살짝 겹쳐 그려요

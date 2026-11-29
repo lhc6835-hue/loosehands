@@ -48,6 +48,8 @@ class BubbleView(context: Context) : View(context) {
 
     /** 꼬리가 향할 x (이 뷰 기준) */
     var tailX = 0f
+    /** 펫이 풍선 위쪽에 있을 때(천장에 매달려 있을 때) 꼬리를 위로 */
+    var tailOnTop = false
     var thinking = false
         private set
 
@@ -58,6 +60,7 @@ class BubbleView(context: Context) : View(context) {
     private var textW = 0
     private var bubbleH = 0f
     private var clock = 0f
+    private val rect = RectF()
 
     /** 대답 표시를 시작하고, 필요한 창 크기를 돌려줘요. */
     fun showText(text: String): Pair<Int, Int> {
@@ -96,21 +99,22 @@ class BubbleView(context: Context) : View(context) {
 
     override fun onDraw(c: Canvas) {
         val w = width.toFloat()
-        val rect = RectF(dp, dp, w - dp, bubbleH - dp)
+        val top = if (tailOnTop) tailSpace else 0f
+        rect.set(dp, top + dp, w - dp, top + bubbleH - dp)
         c.drawRoundRect(rect, radius, radius, fill)
         c.drawRoundRect(rect, radius, radius, dashed)
 
         // 꼬리 동그라미 두 개
         val tx = tailX.coerceIn(radius, w - radius)
-        val c1y = bubbleH + 6 * dp
-        val c2y = bubbleH + 14 * dp
+        val c1y = if (tailOnTop) tailSpace - 6 * dp else bubbleH + 6 * dp
+        val c2y = if (tailOnTop) tailSpace - 14 * dp else bubbleH + 14 * dp
         c.drawCircle(tx, c1y, 4.5f * dp, fill)
         c.drawCircle(tx, c1y, 4.5f * dp, ring)
         c.drawCircle(tx + (tailX - tx) * 0.3f, c2y, 2.8f * dp, fill)
         c.drawCircle(tx + (tailX - tx) * 0.3f, c2y, 2.8f * dp, ring)
 
         if (thinking) {
-            drawMiniPet(c, w / 2, bubbleH / 2 + 9 * dp)
+            drawMiniPet(c, w / 2, top + bubbleH / 2 + 9 * dp)
             return
         }
         val n = shown.toInt()
@@ -120,7 +124,7 @@ class BubbleView(context: Context) : View(context) {
         }
         val l = layout ?: return
         c.save()
-        c.translate(padH, padV)
+        c.translate(padH, top + padV)
         l.draw(c)
         c.restore()
     }

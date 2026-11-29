@@ -14,20 +14,14 @@ import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.os.Build
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Choreographer
 import android.view.Gravity
-import android.view.MotionEvent
-import android.view.View
-import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowManager
 import com.loosehands.pet.engine.PetEngine
-import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
@@ -43,6 +37,9 @@ class PetService : Service() {
         const val EXTRA_TEXT = "text"
         private const val CHANNEL = "pet"
         private const val NOTI_ID = 1
+        /** 펫 창 크기(칸 단위) */
+        private const val WIN_W = 24f
+        private const val WIN_H = 26f
 
         @Volatile
         var isRunning = false
@@ -66,7 +63,6 @@ class PetService : Service() {
     private lateinit var prefs: Prefs
     private lateinit var chat: ClaudeChat
     private val engine = PetEngine()
-    private val handler = Handler(Looper.getMainLooper())
 
     private var petView: PetView? = null
     private lateinit var petParams: WindowManager.LayoutParams
@@ -203,9 +199,10 @@ class PetService : Service() {
         updateScreen()
 
         val view = PetView(this, engine)
-        petParams = overlayParams((20 * u).roundToInt(), (18 * u).roundToInt())
+        petParams = overlayParams((WIN_W * u).roundToInt(), (WIN_H * u).roundToInt())
         placePetWindow(force = true)
-        view.setOnTouchListener(PetTouch())
+        val gesture = PetGesture(engine) { openChat() }
+        view.setOnTouchListener { _, e -> gesture.onTouch(e.actionMasked, e.rawX, e.rawY, e.eventTime) }
         wm.addView(view, petParams)
         petView = view
 
@@ -247,8 +244,9 @@ class PetService : Service() {
     }
 
     private fun placePetWindow(force: Boolean = false) {
-        val wx = (engine.x - 10 * u).roundToInt()
-        val wy = (engine.y - 16.5f * u).roundToInt()
+        // 벽이나 천장에 붙으면 그림이 돌아가니까 몸 가운데를 기준으로 창을 놓아요
+        val wx = (engine.centerX - WIN_W / 2 * u).roundToInt()
+        val wy = (engine.centerY - WIN_H / 2 * u).roundToInt()
         if (force || wx != petParams.x || wy != petParams.y) {
             petParams.x = wx
             petParams.y = wy
@@ -306,11 +304,15 @@ class PetService : Service() {
     private fun positionBubble(force: Boolean = false) {
         val bw = bubbleParams.width
         val bh = bubbleParams.height
-        val headTop = engine.y + engine.bob * u - (engine.pose.height + 0.8f) * u * engine.sy.value
+        val clear = 7.5f * u
         val margin = (6 * dp).roundToInt()
-        val left = (engine.x - bw / 2f).roundToInt().coerceIn(margin, (screenW - bw - margin).coerceAtLeast(margin))
-        val top = (headTop - bh).roundToInt().coerceAtLeast(statusTop)
-        bubble.tailX = engine.x - left
+        val left = (engine.centerX - bw / 2f).roundToInt().coerceIn(margin, (screenW - bw - margin).coerceAtLeast(margin))
+        // 보통은 머리 위에, 천장에 매달려 있어서 위에 자리가 없으면 아래에 띄워요
+        var top = (engine.centerY - clear - bh).roundToInt()
+        val below = top < statusTop + margin
+        if (below) top = (engine.centerY + clear).roundToInt()
+        bubble.tailOnTop = below
+        bubble.tailX = engine.centerX - left
         if (force || left != bubbleParams.x || top != bubbleParams.y) {
             bubbleParams.x = left
             bubbleParams.y = top
@@ -336,73 +338,5 @@ class PetService : Service() {
     private fun openChat() {
         val i = Intent(this, ChatActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         try { startActivity(i) } catch (_: Exception) {}
-    }
-
-    // ── 터치 ────────────────────────────────────────────
-
-    private inner class PetTouch : View.OnTouchListener {
-        private val slop = ViewConfiguration.get(this@PetService).scaledTouchSlop
-        private var downX = 0f
-        private var downY = 0f
-        private var downTime = 0L
-        private var lastX = 0f
-        private var lastY = 0f
-        private var lastT = 0L
-        private var vx = 0f
-        private var vy = 0f
-        private var dragging = false
-        private val longPress = Runnable { startDrag() }
-
-        private fun startDrag() {
-            if (dragging) return
-            dragging = true
-            engine.beginDrag(downX, downY)
-            engine.dragTo(lastX, lastY)
-        }
-
-        @SuppressLint("ClickableViewAccessibility")
-        override fun onTouch(v: View, e: MotionEvent): Boolean {
-            when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    downX = e.rawX; downY = e.rawY
-                    lastX = downX; lastY = downY
-                    downTime = e.eventTime; lastT = downTime
-                    vx = 0f; vy = 0f
-                    dragging = false
-                    handler.postDelayed(longPress, 280)
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val x = e.rawX
-                    val y = e.rawY
-                    val dt = (e.eventTime - lastT).coerceAtLeast(1) / 1000f
-                    vx = vx * 0.5f + 0.5f * (x - lastX) / dt
-                    vy = vy * 0.5f + 0.5f * (y - lastY) / dt
-                    lastX = x; lastY = y; lastT = e.eventTime
-                    if (!dragging && hypot(x - downX, y - downY) > slop) {
-                        handler.removeCallbacks(longPress)
-                        startDrag()
-                    }
-                    if (dragging) engine.dragTo(x, y)
-                }
-                MotionEvent.ACTION_UP -> {
-                    handler.removeCallbacks(longPress)
-                    if (dragging) {
-                        // 손을 뗀 지 오래됐으면 던지지 않고 그냥 내려놔요
-                        val stale = e.eventTime - lastT > 80
-                        engine.endDrag(if (stale) 0f else vx, if (stale) 0f else vy)
-                    } else {
-                        engine.poke()
-                        openChat()
-                    }
-                    dragging = false
-                }
-                MotionEvent.ACTION_CANCEL -> {
-                    handler.removeCallbacks(longPress)
-                    if (dragging) engine.endDrag(0f, 0f)
-                    dragging = false
-                }
-            }
-            return true
-        }
     }
 }
