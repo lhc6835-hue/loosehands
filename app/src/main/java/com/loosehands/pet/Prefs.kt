@@ -1,6 +1,12 @@
 package com.loosehands.pet
 
 import android.content.Context
+import com.loosehands.pet.engine.PetPalette
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** 펫 한 마리 설정 */
+data class PetSpec(val id: String, val name: String, val color: Int)
 
 /** 설정값. API 키는 이 폰의 앱 전용 저장소에만 들어가요. */
 class Prefs(context: Context) {
@@ -14,18 +20,43 @@ class Prefs(context: Context) {
         get() = sp.getString("model", DEFAULT_MODEL) ?: DEFAULT_MODEL
         set(v) = sp.edit().putString("model", v).apply()
 
-    var petName: String
-        get() = (sp.getString("name", DEFAULT_NAME) ?: DEFAULT_NAME).ifBlank { DEFAULT_NAME }
-        set(v) = sp.edit().putString("name", v.trim()).apply()
-
-    /** 스프라이트 한 칸 크기(dp) */
+    /** 스프라이트 한 칸 크기(dp). 모든 펫이 같이 써요. */
     var sizeDp: Float
         get() = sp.getFloat("size", 4f)
         set(v) = sp.edit().putFloat("size", v).apply()
 
+    /** 펫 목록(최소 한 마리) */
+    var pets: List<PetSpec>
+        get() {
+            val raw = sp.getString("pets", null)
+            if (raw != null) {
+                try {
+                    val arr = JSONArray(raw)
+                    val list = (0 until arr.length()).map {
+                        val o = arr.getJSONObject(it)
+                        PetSpec(o.getString("id"), o.optString("name").ifBlank { DEFAULT_NAME }, o.optInt("color", PetPalette.ORIGINAL))
+                    }
+                    if (list.isNotEmpty()) return list
+                } catch (_: Exception) {
+                }
+            }
+            // 예전 버전(한 마리)에서 넘어온 경우 이름을 이어받아요
+            val legacy = (sp.getString("name", DEFAULT_NAME) ?: DEFAULT_NAME).ifBlank { DEFAULT_NAME }
+            return listOf(PetSpec("p1", legacy, PetPalette.ORIGINAL))
+        }
+        set(v) {
+            val arr = JSONArray()
+            for (p in v) arr.put(JSONObject().put("id", p.id).put("name", p.name.trim().ifBlank { DEFAULT_NAME }).put("color", p.color))
+            sp.edit().putString("pets", arr.toString()).apply()
+        }
+
     companion object {
         const val DEFAULT_MODEL = "claude-opus-5-5"
         const val DEFAULT_NAME = "클로드"
+        const val MAX_PETS = 6
+
+        /** 새 펫 이름 후보 */
+        val NAME_IDEAS = listOf("모모", "코코", "보리", "콩이", "두부", "망고", "호두", "구름")
 
         val MODELS = listOf(
             "claude-opus-5-5" to "Opus 5.5 · 가장 똑똑해요 (기본)",

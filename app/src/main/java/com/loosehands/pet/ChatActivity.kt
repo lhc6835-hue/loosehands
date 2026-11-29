@@ -25,6 +25,7 @@ import android.widget.Toast
 class ChatActivity : Activity() {
 
     private lateinit var input: EditText
+    private var petId: String? = null
     private val dp by lazy { resources.displayMetrics.density }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -38,7 +39,7 @@ class ChatActivity : Activity() {
             WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
         )
 
-        val name = Prefs(this).petName
+        petId = intent.getStringExtra(PetService.EXTRA_PET)
 
         val root = FrameLayout(this).apply {
             setOnClickListener { finish() }
@@ -58,7 +59,7 @@ class ChatActivity : Activity() {
         }
 
         input = EditText(this).apply {
-            hint = "${name.josa("이", "")}에게 말 걸기"
+            hint = hintFor(petId)
             background = null
             setTextColor(0xFF3B2A22.toInt())
             setHintTextColor(0xFFA08C80.toInt())
@@ -95,6 +96,20 @@ class ChatActivity : Activity() {
         input.requestFocus()
     }
 
+    /** 펫 여러 마리 중 누구한테 말 거는지 */
+    private fun hintFor(id: String?): String {
+        val pets = Prefs(this).pets
+        val name = (pets.firstOrNull { it.id == id } ?: pets.first()).name
+        return "${name.josa("이", "")}에게 말 걸기"
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        petId = intent.getStringExtra(PetService.EXTRA_PET)
+        if (::input.isInitialized) input.hint = hintFor(petId)
+    }
+
     private fun iconButton(icon: Int, tint: Int, onClick: () -> Unit) = ImageButton(this).apply {
         setImageResource(icon)
         setColorFilter(tint)
@@ -106,7 +121,7 @@ class ChatActivity : Activity() {
     private fun send(text: String) {
         val t = text.trim()
         if (t.isEmpty()) return
-        PetService.say(this, t)
+        PetService.say(this, petId, t)
         finish()
     }
 

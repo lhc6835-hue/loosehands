@@ -16,7 +16,7 @@ fun main() {
         seenHeaders = ex.requestHeaders.entries
             .filter { it.key.lowercase() in setOf("anthropic-beta", "x-api-key", "authorization", "anthropic-version", "content-type") }
             .joinToString("\n") { "  ${it.key}: ${it.value.joinToString().take(14)}" }
-        val reply = """{"reply":"네, 비켜드릴게요.","actions":[{"type":"move_by","x":null,"y":null,"dx":-0.3,"dy":0,"side":null,"seconds":null}]}"""
+        val reply = """{"reply":"네, 비켜드릴게요.","actions":[{"type":"move_by","x":null,"y":null,"dx":-0.3,"dy":0,"side":null,"seconds":null,"game":null,"with":null}]}"""
         val resp = """{"id":"msg_test","type":"message","role":"assistant","model":"claude-opus-5-5",
             "content":[{"type":"text","text":${quote(reply)}}],
             "stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}"""
@@ -32,7 +32,7 @@ fun main() {
             .baseUrl("http://127.0.0.1:${server.address.port}")
             .build()
         val params = PetRequest.build(
-            "claude-opus-5-5", "클로드",
+            "claude-opus-5-5", "클로드", "주황",
             listOf("[상태] x=0.50 y=1.00 (가운데, 바닥), 자유롭게 돌아다니는 중 · 지금 시각 15:00\n안녕" to """{"reply":"안녕하세요!","actions":[]}"""),
             "[상태] x=0.50 y=1.00 (가운데, 바닥), 자유롭게 돌아다니는 중 · 지금 시각 15:01\n화면 안 보이니까 좀만 옆으로 가봐",
         )

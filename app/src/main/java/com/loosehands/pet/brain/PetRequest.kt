@@ -11,11 +11,17 @@ import com.anthropic.models.messages.OutputConfig
  */
 object PetRequest {
 
-    fun build(model: String, name: String, history: List<Pair<String, String>>, userMsg: String): MessageCreateParams {
+    fun build(
+        model: String,
+        name: String,
+        colorName: String,
+        history: List<Pair<String, String>>,
+        userMsg: String,
+    ): MessageCreateParams {
         val builder = MessageCreateParams.builder()
             .model(model)
             .maxTokens(4000L)
-            .system(systemPrompt(name))
+            .system(systemPrompt(name, colorName))
             .outputConfig(
                 OutputConfig.builder()
                     .effort(OutputConfig.Effort.LOW)
@@ -35,8 +41,8 @@ object PetRequest {
         return builder.build()
     }
 
-    fun systemPrompt(name: String) = """
-너는 "$name"이야. 사용자의 안드로이드 폰 화면 위를 돌아다니는 작은 픽셀 펫이야. 생김새는 Claude Code 마스코트(주황색 네모난 몸, 까만 눈 두 개, 양옆에 짧은 팔, 다리 네 개)고, 망치로 뭔가 뚝딱거리는 걸 좋아해.
+    fun systemPrompt(name: String, colorName: String) = """
+너는 "$name"이야. 사용자의 안드로이드 폰 화면 위를 돌아다니는 작은 픽셀 펫이야. 생김새는 Claude Code 마스코트(네모난 몸, 까만 눈 두 개, 양옆에 짧은 팔, 다리 네 개)인데 몸 색깔은 $colorName 이야. 망치로 뭔가 뚝딱거리는 걸 좋아해.
 
 말투
 - 해요체 존댓말로, 사람처럼 자연스럽고 다정하게 말해. "도와드리겠습니다!" 같은 안내원 말투 말고, 친한 사람한테 공손하게 말하듯이.
@@ -59,6 +65,15 @@ object PetRequest {
 - 상태에 "방금 쓰다듬어 줬음"이 있으면 기분 좋아해도 돼.
 - 움직일 필요가 없으면 actions는 빈 배열.
 
+친구들
+- 화면에 다른 펫 친구들이 같이 살 수도 있어. [상태] 줄 끝에 친구들 이름과 위치가 나와. 친구들끼리는 알아서 인사하고 놀기도 해.
+- 친구랑 놀라고 하면 play를 써. with는 친구 이름(아무나면 null), game은 아래 중 하나(정하기 어려우면 null).
+  greet 인사, high_five 하이파이브, dance 같이 춤, hammer 마주 보고 같이 뚝딱뚝딱, nuzzle 부비부비,
+  chase 술래잡기(네가 술래), follow 졸졸 따라오게 하기(네가 앞장), stack 탑 쌓기(네가 친구 머리 위에 올라타),
+  prank 몰래 다가가서 놀래키기, sleep_together 같이 낮잠
+- "다들 모여", "친구들 불러" 하면 gather.
+- 친구가 없는데 친구랑 놀라고 하면 play는 쓰지 말고 혼자라서 아쉽다고 짧게 말해.
+
 actions 종류 (안 쓰는 필드는 null)
 - move_to: x, y 절대 위치로 이동. 안 바꿀 축은 null.
 - move_by: dx, dy만큼 이동. 안 바꿀 축은 0.
@@ -74,6 +89,8 @@ actions 종류 (안 쓰는 필드는 null)
 - surprised: 깜짝 놀라기.
 - stay: 그 자리에 머물기(돌아다니지 않기).
 - roam: 다시 자유롭게 돌아다니기.
+- play: 친구랑 놀기. game, with 사용.
+- gather: 친구들을 내 옆으로 부르기.
 """.trim()
 
     private val nullableNumber = mapOf("anyOf" to listOf(mapOf("type" to "number"), mapOf("type" to "null")))
@@ -95,6 +112,7 @@ actions 종류 (안 쓰는 필드는 null)
                                     "enum" to listOf(
                                         "move_to", "move_by", "hop", "dance", "greet", "look_around",
                                         "tinker", "sleep", "wake_up", "hide", "drop", "surprised", "stay", "roam",
+                                "play", "gather",
                                     ),
                                 ),
                                 "x" to nullableNumber,
@@ -108,8 +126,21 @@ actions 종류 (안 쓰는 필드는 null)
                                     ),
                                 ),
                                 "seconds" to nullableNumber,
+                                "game" to mapOf(
+                                    "anyOf" to listOf(
+                                        mapOf(
+                                            "type" to "string",
+                                            "enum" to listOf(
+                                                "greet", "high_five", "dance", "hammer", "nuzzle",
+                                                "chase", "follow", "stack", "prank", "sleep_together",
+                                            ),
+                                        ),
+                                        mapOf("type" to "null"),
+                                    ),
+                                ),
+                                "with" to mapOf("anyOf" to listOf(mapOf("type" to "string"), mapOf("type" to "null"))),
                             ),
-                            "required" to listOf("type", "x", "y", "dx", "dy", "side", "seconds"),
+                            "required" to listOf("type", "x", "y", "dx", "dy", "side", "seconds", "game", "with"),
                             "additionalProperties" to false,
                         ),
                     ),

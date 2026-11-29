@@ -2,6 +2,8 @@ import com.loosehands.pet.engine.Cell
 import com.loosehands.pet.engine.Particle
 import com.loosehands.pet.engine.PetCommand
 import com.loosehands.pet.engine.PetEngine
+import com.loosehands.pet.engine.PetPalette
+import com.loosehands.pet.engine.PetWorld
 import java.awt.BasicStroke
 import java.awt.Color
 import java.awt.Font
@@ -22,32 +24,44 @@ fun main(args: Array<String>) {
     val W = 540
     val H = 960
     val fps = 30
-    val e = PetEngine(Random(7))
-    e.unit = 11f
     val top = 40f
     val floor = H - 30f
-    e.setScreen(W.toFloat(), top, floor)
+    val world = PetWorld(Random(3))
+    val names = listOf("클로드", "모모", "코코")
+    val colors = listOf(PetPalette.ORIGINAL, 0xFF5AA9E6.toInt(), 0xFFE9C24A.toInt())
+    val pets = names.mapIndexed { i, n -> PetEngine(Random(10 + i)).apply { unit = 11f; name = n } }
+    val palettes = colors.map { PetPalette(it) }
+    pets.forEach { world.add(it) }
+    world.setScreen(W.toFloat(), top, floor)
+    val (a, b, c) = pets
+    fun say(p: PetEngine, vararg cmd: PetCommand) = p.command(cmd.toList())
+    fun play(p: PetEngine, game: String, with: String) = say(p, PetCommand("play", game = game, with = with))
 
-    var label = "가만히"
-    fun cmd(vararg c: PetCommand) = e.command(c.toList())
-    var pettingFrom = -1f
-    var pettingTo = -1f
+    var label = ""
+    var petFrom = -1f
+    var petTo = -1f
     var dragFrom = -1f
     val script = listOf<Pair<Float, () -> Unit>>(
-        0.0f to { cmd(PetCommand("stay")); label = "가만히 숨쉬기 + 깜빡" },
-        1.5f to { cmd(PetCommand("hop")); label = "점프" },
-        3.0f to { cmd(PetCommand("move_to", x = 1f, y = 0.45f)); label = "\"오른쪽 벽으로 가\" → 모서리에서 벽 타기" },
-        9.0f to { cmd(PetCommand("tinker", seconds = 3f)); label = "벽에서 망치질" },
-        13.0f to { cmd(PetCommand("move_to", x = 0.45f, y = 0f)); label = "\"천장으로 올라가\"" },
-        19.0f to { label = "쓰다듬기"; pettingFrom = 19.2f; pettingTo = 21.6f },
-        23.5f to { cmd(PetCommand("move_to", x = 0f, y = 0.6f)); label = "\"왼쪽 벽으로\"" },
-        30.5f to { cmd(PetCommand("drop")); label = "\"내려와\" → 손 놓고 떨어지기" },
-        33.0f to { label = "집어서 오른쪽 벽 가까이 놓기 → 착 붙기"; dragFrom = 33.0f; e.beginDrag(e.x, e.y - 40f) },
-        35.0f to { e.endDrag(0f, 0f) },
-        37.0f to { cmd(PetCommand("move_to", x = 0.5f, y = 1f)); label = "\"바닥으로 와\"" },
-        44.0f to { cmd(PetCommand("dance")); label = "춤" },
+        0.0f to { pets.forEach { say(it, PetCommand("stay")) }; say(b, PetCommand("move_to", x = 0.2f, y = 1f)); say(c, PetCommand("move_to", x = 0.85f, y = 1f)); label = "펫 세 마리" },
+        2.5f to { play(a, "greet", "모모"); label = "인사" },
+        6.0f to { play(b, "high_five", "클로드"); label = "하이파이브" },
+        9.5f to { play(a, "dance", "코코"); label = "같이 춤추기" },
+        15.0f to { play(c, "hammer", "클로드"); label = "같이 뚝딱뚝딱" },
+        22.5f to { play(b, "nuzzle", "클로드"); label = "부비부비" },
+        27.0f to { play(a, "chase", "코코"); label = "술래잡기 (벽, 천장까지)" },
+        40.0f to { say(c, PetCommand("move_to", x = 0.5f, y = 1f)); say(a, PetCommand("move_to", x = 0.3f, y = 1f)); label = "다시 바닥으로" },
+        46.0f to { play(b, "stack", "클로드"); label = "탑 쌓기" },
+        53.0f to { play(c, "follow", "모모"); label = "졸졸 따라가기" },
+        68.0f to { play(b, "prank", "클로드"); label = "몰래 놀래키기" },
+        80.0f to { say(c, PetCommand("sleep", seconds = 30f)); label = "같이 낮잠" },
+        81.0f to { play(a, "sleep_together", "코코") },
+        96.0f to { say(b, PetCommand("gather")); label = "\"다들 모여\"" },
+        103.0f to { label = "쓰다듬으면 친구가 질투"; pets.forEach { say(it, PetCommand("roam")) }; petFrom = 103.2f; petTo = 107.5f },
+        109.0f to { label = "집어 들면 다들 구경"; dragFrom = 109f; a.beginDrag(a.x, a.y - 40f) },
+        111.5f to { a.endDrag(200f, -300f) },
+        114.0f to { label = "자유롭게 놀기(마주치면 인사, 부딪히면 쿵)" },
     )
-    val total = 48f
+    val total = 135f
     var si = 0
     var frame = 0
     var t = 0f
@@ -59,17 +73,17 @@ fun main(args: Array<String>) {
             script[si].second()
             si++
         }
-        if (t in pettingFrom..pettingTo && t - lastStroke > 0.18f) {
+        if (t in petFrom..petTo && t - lastStroke > 0.18f) {
             lastStroke = t
             strokeDir = -strokeDir
-            e.petStroke(strokeDir)
+            c.petStroke(strokeDir)
         }
-        if (pettingTo > 0f && t > pettingTo && t < pettingTo + dt * 1.5f) e.endPetting()
-        if (e.isDragging) {
-            val k = ((t - dragFrom) / 2f).coerceIn(0f, 1f)
-            e.dragTo(200f + (W - 200f) * k, 500f - 120f * kotlin.math.sin(k * 3.14f))
+        if (petTo > 0f && t > petTo && t < petTo + dt * 1.5f) c.endPetting()
+        if (a.isDragging) {
+            val k = ((t - dragFrom) / 2.5f).coerceIn(0f, 1f)
+            a.dragTo(150f + 240f * k, 520f - 160f * kotlin.math.sin(k * 6.28f))
         }
-        e.update(dt)
+        world.update(dt)
         val img = BufferedImage(W, H, BufferedImage.TYPE_INT_RGB)
         val g = img.createGraphics()
         g.color = Color(0xFAF8F6)
@@ -77,7 +91,7 @@ fun main(args: Array<String>) {
         g.color = Color(0xE7E1DB)
         g.stroke = BasicStroke(2f)
         g.drawRect(0, top.toInt(), W - 1, (floor - top).toInt())
-        draw(g, e)
+        for ((i, p) in pets.withIndex()) draw(g, p, palettes[i])
         g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
         g.color = Color(0x8A6F62)
         g.font = Font("SansSerif", Font.PLAIN, 18)
@@ -90,7 +104,7 @@ fun main(args: Array<String>) {
     println("frames: $frame")
 }
 
-private fun draw(g: Graphics2D, e: PetEngine) {
+private fun draw(g: Graphics2D, e: PetEngine, pal: PetPalette) {
     val u = e.unit
     val base = g.transform
     if (e.shadow > 0.02f) {
@@ -110,7 +124,12 @@ private fun draw(g: Graphics2D, e: PetEngine) {
     g.scale((e.sx.value * e.facing).toDouble(), e.sy.value.toDouble())
     val seam = 0.7f / maxOf(0.3f, minOf(abs(e.sx.value), abs(e.sy.value)))
     for (c in e.cells()) {
-        g.color = COLORS[c.kind]
+        g.color = when (c.kind) {
+            Cell.BODY -> Color(pal.body)
+            Cell.SHADE -> Color(pal.shade)
+            Cell.EYE -> Color(pal.eye)
+            else -> COLORS[c.kind]
+        }
         val extra = if (c.kind == Cell.EYE) 0f else seam
         g.fill(Rectangle2D.Float(c.x * u, c.y * u, c.w * u + extra, c.h * u + extra))
     }
@@ -123,6 +142,9 @@ private fun draw(g: Graphics2D, e: PetEngine) {
             Particle.Z -> glyph(g, listOf("OOOO", "..O.", ".O..", "OOOO"), p.x, p.y, u * (0.32f + 0.22f * p.progress), Color(0x8A, 0x8F, 0x9E, a))
             Particle.BANG -> glyph(g, listOf("O", "O", "O", ".", "O"), p.x, p.y, u * 0.55f, Color(0x13, 0x13, 0x13, a))
             Particle.HEART -> glyph(g, listOf(".O.O.", "OOOOO", "OOOOO", ".OOO.", "..O.."), p.x, p.y, u * 0.45f, Color(0xE5, 0x62, 0x7C, a))
+            Particle.STAR -> glyph(g, listOf("..O..", ".OOO.", "OOOOO", ".OOO.", ".O.O."), p.x, p.y, u * 0.5f, Color(0xFF, 0xC9, 0x3C, a))
+            Particle.NOTE -> glyph(g, listOf("..OO", "..O.", "..O.", "OOO.", "OO.."), p.x, p.y, u * 0.42f, Color(0x7A, 0x6C, 0xF0, a))
+            Particle.QUESTION -> glyph(g, listOf("OOO", "..O", ".O.", "...", ".O."), p.x, p.y, u * 0.5f, Color(0x13, 0x13, 0x13, a))
         }
     }
 }

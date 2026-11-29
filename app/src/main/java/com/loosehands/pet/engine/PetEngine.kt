@@ -31,7 +31,17 @@ class PetEngine(private val rnd: Random = Random.Default) {
         const val CEILING = 2
         const val LEFT = 3
         val SURFACE_NAMES = arrayOf("바닥", "오른쪽 벽", "천장", "왼쪽 벽")
+        private var uidSeq = 1
     }
+
+    /** 펫마다 다른 번호(친구끼리 구분용) */
+    val uid = uidSeq++
+    var name = "펫"
+
+    // ── 친구들과 사는 세상(PetWorld)이 연결해 줘요 ─────────
+    internal var onPlay: ((PetEngine, String?, String?) -> Unit)? = null
+    internal var onGather: ((PetEngine) -> Unit)? = null
+    internal var friendsNote: (() -> String)? = null
 
     // ── 화면 ────────────────────────────────────────────
     var unit = 12f
@@ -117,8 +127,27 @@ class PetEngine(private val rnd: Random = Random.Default) {
     private var eyeOverrideEnd = 0f
 
     val isDragging get() = dragging
-    val isSleeping get() = current is Sleep
+    val isSleeping get() = current is Sleep || (current as? SocialAct)?.duet?.kind == Social.SLEEP_TOGETHER
     val isHidden get() = (current as? Peek)?.hiding == true
+    val isFree get() = free
+    /** 지금 면 위에서의 위치 */
+    val pos get() = s
+    /** 테두리 한 바퀴 위에서의 위치 */
+    fun ppos() = perimeterPos(surface, s)
+    /** 돌아다녀도 되는 상태인지(가만히 있으라고 했거나 부탁받은 자리면 안 돼요) */
+    fun canMove() = roaming && time >= wanderLockUntil
+    val isBeingPetted get() = (current as? Petted)?.active == true
+    val isAutoWalking get() = (current as? Walk)?.autonomous == true
+    val autoSleepRemaining get() = (current as? Sleep)?.takeIf { it.autonomous }?.remaining ?: 0f
+    val currentDuet get() = (current as? SocialAct)?.duet
+    val canBeInterrupted get() = !dragging && current?.interruptible != false
+    /** 혼자 놀고 있어서 친구랑 놀 수 있는 상태 */
+    val isSocialAvailable: Boolean
+        get() {
+            if (dragging || thinking || free || queue.isNotEmpty()) return false
+            val c = current ?: return true
+            return c.autonomous && c.interruptible && c !is SocialAct && c !is Sleep
+        }
 
     // ─────────────────────────────────────────────────────
     // 바깥에서 부르는 함수들
@@ -197,6 +226,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
     fun poke() {
         if (dragging) return
         if (wakeIfSleeping()) return
+        (current as? SocialAct)?.let { it.duet.aborted = true }
         sy.value = 0.82f
         sx.value = 1.14f
         flashEyes(Eyes.HAPPY, 0.5f)
@@ -269,6 +299,36 @@ class PetEngine(private val rnd: Random = Random.Default) {
     fun command(cmds: List<PetCommand>) {
         val acts = ArrayList<Activity>()
         for (c in cmds) acts.addAll(toActivities(c))
+        enqueue(acts)
+    }
+
+    /** 친구 곁으로 오기(다들 모여!) */
+    fun comeTo(target: PetEngine, offsetUnits: Float) {
+        if (dragging) return
+        wanderLockUntil = time + 180f
+        val (sf, v) = perimToSurface(target.ppos() + offsetUnits * unit)
+        val dist = abs(delta(ppos(), perimeterPos(sf, v)))
+        enqueue(listOf(Travel(sf, v, run = dist > screenW * 0.45f), Hop(count = 1, height = 5f, happy = true)))
+    }
+
+    /** 그냥 서 있는 중인지(친구랑 겹쳐 있으면 살짝 비켜서려고) */
+    val isIdle get() = !dragging && !free && queue.isEmpty() && (current as? Idle)?.autonomous == true
+
+    /** 친구랑 겹쳐 서 있을 때 한 발짝 비켜서기 */
+    fun nudge(dir: Int) {
+        if (!isIdle) return
+        val target = (s + dir * unit * 10f).coerceIn(0f, len(surface))
+        current?.end()
+        current = Walk(target, run = false).also { it.autonomous = true }
+    }
+
+    /** 같이 놀 친구가 없을 때 갸웃 */
+    fun shrug() {
+        emitQuestion()
+        flashEyes(Eyes.BLINK, 0.3f)
+    }
+
+    private fun enqueue(acts: List<Activity>) {
         if (acts.isEmpty()) return
         queue.clear()
         queue.addAll(acts)
@@ -296,7 +356,9 @@ class PetEngine(private val rnd: Random = Random.Default) {
             else -> "자유롭게 돌아다니는 중"
         }
         val petted = if (time - lastPetted < 60f) ", 방금 사용자가 쓰다듬어 줬음" else ""
-        return "%s에 있음 (x=%.2f y=%.2f), %s%s".format(where, fx, fy, mode, petted)
+        val social = (current as? SocialAct)?.let { ", 지금 ${withJosa(it.partnerName)} ${it.duet.kind.label} 하는 중" } ?: ""
+        val friends = friendsNote?.invoke()?.takeIf { it.isNotEmpty() }?.let { " / 친구들: $it" } ?: ""
+        return "%s에 있음 (x=%.2f y=%.2f), %s%s%s%s".format(where, fx, fy, mode, petted, social, friends)
     }
 
     // ─────────────────────────────────────────────────────
@@ -393,6 +455,97 @@ class PetEngine(private val rnd: Random = Random.Default) {
 
     private val perimeter get() = (0..3).fold(0f) { acc, i -> acc + len(i) }
 
+    /** 한 바퀴 위치 → (면, 면 위 위치) */
+    private fun perimToSurface(p: Float): Pair<Int, Float> {
+        val l = perimeter
+        var q = ((p % l) + l) % l
+        for (i in 0..3) {
+            if (q <= len(i)) return i to q
+            q -= len(i)
+        }
+        return FLOOR to 0f
+    }
+
+    /** from에서 to까지 한 바퀴 길 위의 가장 짧은 거리(부호 있음, +는 facing=1 방향) */
+    private fun delta(from: Float, to: Float): Float {
+        val l = perimeter
+        var d = (to - from) % l
+        if (d > l / 2f) d -= l
+        if (d < -l / 2f) d += l
+        return d
+    }
+
+    private fun withJosa(n: String): String {
+        val last = n.lastOrNull() ?: return n + "랑"
+        if (last !in '가'..'힣') return n + "랑"
+        return n + if ((last - '가') % 28 != 0) "이랑" else "랑"
+    }
+
+    /** 친구와 만날 자리를 정해요. 이 펫이 role 0, other가 role 1. */
+    internal fun planDuet(d: Duet, other: PetEngine, force: Boolean): Boolean {
+        val gap = d.kind.gap * unit
+        val pa = ppos()
+        val pb = other.ppos()
+        val dd = delta(pa, pb)
+        var dir = if (dd >= 0f) 1f else -1f
+        var moveA = force || canMove()
+        var moveB = d.kind.twoSided && (force || other.canMove())
+        if (d.kind == Social.STACK) { moveA = false; moveB = true }
+        if (d.kind == Social.SLEEP_TOGETHER || d.kind == Social.JEALOUS) moveB = false
+        val sf: Int
+        val sA: Float
+        val sB: Float
+        when {
+            moveA && moveB -> {
+                val (csf, cv) = perimToSurface(pa + dd / 2f)
+                val l = len(csf)
+                if (l < gap + unit * 2f) return false
+                val c = cv.coerceIn(gap / 2f, l - gap / 2f)
+                sf = csf
+                sA = c - dir * gap / 2f
+                sB = c + dir * gap / 2f
+            }
+            moveA -> {
+                sf = other.surface
+                val l = len(sf)
+                var v = other.s - dir * gap
+                if (v < 0f || v > l) { dir = -dir; v = other.s - dir * gap }
+                if (v < 0f || v > l) return false
+                sA = v
+                sB = other.s
+            }
+            moveB -> {
+                sf = surface
+                val l = len(sf)
+                var v = s + dir * gap
+                if (v < 0f || v > l) { dir = -dir; v = s + dir * gap }
+                if (v < 0f || v > l) return false
+                sA = s
+                sB = v
+            }
+            else -> {
+                if (other.surface != surface) return false
+                val g = abs(other.s - s)
+                if (g > gap * 1.6f || g < gap * 0.5f) return false
+                sf = surface
+                sA = s
+                sB = other.s
+            }
+        }
+        d.spotSf = sf
+        d.spotS[0] = sA
+        d.spotS[1] = sB
+        return true
+    }
+
+    /** 친구와 같이 놀기 시작 */
+    internal fun startSocial(d: Duet, role: Int, auto: Boolean) {
+        current?.end()
+        queue.clear()
+        current = SocialAct(d, role).also { it.autonomous = auto }
+        lastAutoWasIdle = false
+    }
+
     // ─────────────────────────────────────────────────────
     // 내부
     // ─────────────────────────────────────────────────────
@@ -487,6 +640,8 @@ class PetEngine(private val rnd: Random = Random.Default) {
             "drop" -> if (surface != FLOOR && !free) listOf(Drop()) else emptyList()
             "surprised" -> listOf(Surprised())
             "greet" -> listOf(Hop(count = 1, height = 5f, happy = true))
+            "play" -> listOf(Request { onPlay?.invoke(this, c.game, c.with) ?: shrug() })
+            "gather" -> listOf(Request { onGather?.invoke(this) ?: shrug() })
             "stay" -> { roaming = false; emptyList() }
             "roam" -> { roaming = true; wanderLockUntil = 0f; emptyList() }
             else -> emptyList()
@@ -578,6 +733,17 @@ class PetEngine(private val rnd: Random = Random.Default) {
     private fun spawnBang() = emit(unit * 4.5f, -unit * 12f, 0f, -unit * 2f, 0.55f, Particle.BANG)
 
     private fun spawnHeart() = emit(0f, -unit * (pose.height + 3f), 0f, -unit * 4f, 1.1f, Particle.HEART)
+
+    private fun emitNote() = emit(rnd.range(-2f, 2f) * unit, -unit * (pose.height + 2f), unit * 1.5f, -unit * 4f, 1.2f, Particle.NOTE)
+
+    private fun emitQuestion() = emit(unit * 3.5f, -unit * (pose.height + 2.5f), 0f, -unit * 1.5f, 1.0f, Particle.QUESTION)
+
+    /** 친구와 나 사이, 머리 높이쯤에 파티클 */
+    private fun emitBetween(other: PetEngine, kind: Int, life: Float) {
+        val hx = (localX(0f, -unit * 9f) + other.localX(0f, -unit * 9f)) / 2f
+        val hy = (localY(0f, -unit * 9f) + other.localY(0f, -unit * 9f)) / 2f
+        particles.add(Particle(hx, hy, rotX(0f, -unit * 3f), rotY(0f, -unit * 3f), life, kind))
+    }
 
     private fun spawnDust() {
         for (d in intArrayOf(-1, 1)) emit(d * unit * 4f, -unit * 0.5f, d * unit * 10f, -unit * 3f, 0.35f, Particle.DUST, lg = 20f * unit)
@@ -723,6 +889,14 @@ class PetEngine(private val rnd: Random = Random.Default) {
     /** 안쪽 모서리에서 몸을 90도 돌려 옆 면으로 넘어가기 */
     inner class Corner(private val dir: Int, private val run: Boolean) : Activity() {
         override val interruptible = false
+        private val move = CornerMove(dir, run)
+        override fun start() = move.begin()
+        override fun step(dt: Float) = move.step(dt)
+        override fun end() = move.finishIfNeeded()
+    }
+
+    /** 모서리 돌기 계산(걷기/술래잡기 등에서 같이 써요) */
+    private inner class CornerMove(private val dir: Int, private val run: Boolean) {
         private var from = 0
         private var to = 0
         private var cx = 0f
@@ -730,7 +904,9 @@ class PetEngine(private val rnd: Random = Random.Default) {
         private var a0 = 0f
         private var a1 = 0f
         private var dur = 0.4f
-        override fun start() {
+        private var t = 0f
+        private var done = false
+        fun begin() {
             from = surface
             to = if (dir > 0) (from + 1) % 4 else (from + 3) % 4
             val sEnd = if (dir > 0) len(from) else 0f
@@ -739,13 +915,17 @@ class PetEngine(private val rnd: Random = Random.Default) {
             a0 = angleNear(baseAngle(from), angle.value)
             a1 = a0 + if (dir > 0) -90f else 90f
             dur = if (run) 0.26f else 0.42f
+            t = 0f
+            done = false
             free = true
             lift = 0f
             shadow = 0f
             tilt.target = 0f
             turn(dir)
         }
-        override fun step(dt: Float): Boolean {
+        fun step(dt: Float): Boolean {
+            if (done) return true
+            t += dt
             val p = min(1f, t / dur)
             val e = p * p * (3f - 2f * p)
             val a = a0 + (a1 - a0) * e
@@ -757,14 +937,60 @@ class PetEngine(private val rnd: Random = Random.Default) {
             y = cy + cos(r).toFloat() * margin
             pose = Sprites.SIDE_WALK[(t * 9f).toInt() % 4]
             bob = 0f
-            if (p >= 1f) {
-                surface = to
-                s = if (dir > 0) 0f else len(to)
-                free = false
-                shadow = 1f
-                return true
+            if (p >= 1f) finish()
+            return done
+        }
+        private fun finish() {
+            done = true
+            angle.value = a1
+            angle.target = a1
+            angle.velocity = 0f
+            surface = to
+            s = if (dir > 0) 0f else len(to)
+            free = false
+            shadow = 1f
+        }
+        /** 중간에 끊기면 넘어간 걸로 마무리 */
+        fun finishIfNeeded() {
+            if (!done) finish()
+        }
+    }
+
+    /** 테두리를 따라 계속 움직이기(끝에 닿으면 알아서 모서리를 돌아요) */
+    private inner class Mover {
+        private var corner: CornerMove? = null
+        private var traveled = 0f
+        val inCorner get() = corner != null
+        fun step(dir: Int, speed: Float, dt: Float, run: Boolean) {
+            val c = corner
+            if (c != null) {
+                if (c.step(dt)) corner = null
+                return
             }
-            return false
+            if (dir == 0) return
+            if (facing != dir) turn(dir)
+            val climb = if (surface == FLOOR) 1f else 0.75f
+            val st = speed * climb * dt
+            s += dir * st
+            traveled += st
+            lift = 0f
+            shadow = 1f
+            if (s > len(surface)) {
+                s = len(surface)
+                corner = CornerMove(1, run).also { it.begin() }
+            } else if (s < 0f) {
+                s = 0f
+                corner = CornerMove(-1, run).also { it.begin() }
+            }
+            val stride = unit * (if (run) 1.5f else 1.15f)
+            val cycle = traveled / stride
+            pose = Sprites.SIDE_WALK[floor(cycle).toInt().mod(4)]
+            val sn = sin(cycle * PI.toFloat() / 2f)
+            bob = -0.35f * sn * sn
+        }
+        fun finish() {
+            corner?.finishIfNeeded()
+            corner = null
         }
     }
 
@@ -894,13 +1120,17 @@ class PetEngine(private val rnd: Random = Random.Default) {
     }
 
     /** 망치로 뚝딱뚝딱 (생각 중일 때도 이걸 해요) */
-    inner class Tinker(private val duration: Float, val untilDoneThinking: Boolean = false) : Activity() {
+    inner class Tinker(
+        private val duration: Float,
+        val untilDoneThinking: Boolean = false,
+        private val keepFacing: Boolean = false,
+    ) : Activity() {
         private var phase = 0 // 0 돌기, 1 망치 들기, 2 두드리기, 3 마무리
         private var pt = 0f
         private var lastFrame = -1
         private var hammerT = 0f
         override fun start() {
-            if (rnd.nextFloat() < 0.5f) turn(-facing)
+            if (!keepFacing && rnd.nextFloat() < 0.5f) turn(-facing)
             sx.value = 0.5f
             tiltPivot = 4f
             shadow = 1f
@@ -972,6 +1202,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
     inner class Sleep(private val duration: Float) : Activity() {
         private var waking = -1f
         private var nextZ = 0.6f
+        val remaining get() = if (waking >= 0f) 0f else duration - t
         fun wake() {
             if (waking < 0f) {
                 waking = 0f
@@ -1193,6 +1424,7 @@ class PetEngine(private val rnd: Random = Random.Default) {
         fun release() {
             if (outro < 0f) outro = 0f
         }
+        val active get() = outro < 0f
         override fun start() {
             tiltPivot = 1.5f
             shadow = 1f
@@ -1220,6 +1452,701 @@ class PetEngine(private val rnd: Random = Random.Default) {
             sx.target = 1.05f
             tilt.target *= max(0f, 1f - dt * 3f)
             return false
+        }
+    }
+
+    /** 바깥(세상)에 부탁 하나 하고 바로 끝 */
+    inner class Request(private val f: () -> Unit) : Activity() {
+        override fun step(dt: Float): Boolean {
+            f()
+            return true
+        }
+    }
+
+    /** 친구 쪽으로 폴짝 뛰었다가(되돌아오거나 밀려나며) 착지 */
+    inner class Leap(
+        private val dir: Int,
+        private val out: Float,
+        private val height: Float,
+        private val dur: Float,
+        private val back: Boolean,
+        private val look: Eyes = Eyes.HAPPY,
+    ) : Activity() {
+        private var s0 = 0f
+        private var landed = -1f
+        override fun start() {
+            s0 = s
+            sx.value = 0.85f
+            sy.value = 1.25f
+            shadow = 1f
+        }
+        override fun step(dt: Float): Boolean {
+            if (free) return true
+            eyes = look
+            if (landed >= 0f) {
+                landed += dt
+                pose = Sprites.FRONT
+                return landed > 0.15f
+            }
+            val p = min(1f, t / dur)
+            lift = 4f * height * unit * p * (1f - p)
+            val off = if (back) sin(PI.toFloat() * p) else p
+            s = (s0 + dir * out * unit * off).coerceIn(0f, len(surface))
+            pose = if (p < 0.6f) Sprites.ARMS_UP else Sprites.ARMS_MID
+            shadow = (1f - lift / (unit * 14f)).coerceIn(0.25f, 1f)
+            if (p >= 1f) {
+                lift = 0f
+                landed = 0f
+                sx.value = 1.25f
+                sy.value = 0.78f
+                shadow = 1f
+                spawnDust()
+            }
+            return false
+        }
+        override fun end() {
+            lift = 0f
+        }
+    }
+
+    /**
+     * 친구와 같이 하는 놀이 하나. 두 펫이 같은 Duet을 나눠 갖고, 세상(PetWorld)이 박자(clock)를 맞춰줘요.
+     * 흐름: 만날 자리로 걸어가기 → 친구 기다리기 → 같이 하기
+     */
+    inner class SocialAct(val duet: Duet, val role: Int) : Activity() {
+        private val partner: PetEngine get() = if (role == 0) duet.b else duet.a
+        val partnerName get() = partner.name
+        private val kind get() = duet.kind
+        private var phase = 0 // 0 다가가기, 1 기다리기, 2 같이 하기
+        private val mover = Mover()
+        private var sub: Activity? = null
+        private val fired = HashSet<Int>()
+        private var waitT = 0f
+        private var outro = -1f
+        private var lastFrame = -1
+        private var mark = 0f
+        private var jumpX = 0f
+        private var jumpY = 0f
+        private var jumpAt = 0f
+        private var landS = 0f
+        private var carried = 0f
+
+        override val interruptible: Boolean get() = !mover.inCorner && !free
+
+        private fun once(i: Int) = fired.add(i)
+
+        private fun startSub(a: Activity): Activity {
+            a.started = true
+            a.start()
+            return a
+        }
+
+        /** 진행 중인 작은 동작이 있으면 돌리고 true */
+        private fun runSub(dt: Float): Boolean {
+            val a = sub ?: return false
+            if (a.update(dt)) {
+                a.end()
+                if (sub === a) sub = null
+            }
+            return true
+        }
+
+        private fun partnerStillIn(): Boolean {
+            if (duet.finished[1 - role]) return true
+            val pc = partner.current
+            return pc is SocialAct && pc.duet === duet
+        }
+
+        private fun towardPartner(): Int {
+            if (!free && !partner.free && partner.surface == surface) return if (partner.s - s >= 0f) 1 else -1
+            val a = Math.toRadians(angle.value.toDouble())
+            val p = (partner.centerX - centerX) * cos(a).toFloat() + (partner.centerY - centerY) * sin(a).toFloat()
+            return if (p >= 0f) 1 else -1
+        }
+
+        private fun facePartner() = turn(towardPartner())
+
+        private fun partnerHead(): Pair<Float, Float> {
+            val p = partner
+            val a = Math.toRadians(p.angle.value.toDouble())
+            val ux = sin(a).toFloat()
+            val uy = -cos(a).toFloat()
+            val h = (-p.bob + 7.6f * p.sy.value) * unit
+            return (p.x + ux * h) to (p.y + uy * h)
+        }
+
+        private fun upX() = sin(Math.toRadians(angle.value.toDouble())).toFloat()
+        private fun upY() = -cos(Math.toRadians(angle.value.toDouble())).toFloat()
+
+        override fun start() {
+            tiltPivot = 4f
+            shadow = 1f
+            lift = 0f
+            val noApproach = !kind.approach ||
+                (kind == Social.SLEEP_TOGETHER && role == 1)
+            if (noApproach) {
+                phase = 1
+                duet.ready[role] = true
+            }
+            if (kind == Social.SLEEP_TOGETHER && role == 1) sub = startSub(Sleep(Float.MAX_VALUE))
+        }
+
+        override fun step(dt: Float): Boolean {
+            if (!duet.aborted && kind.twoSided && !partnerStillIn()) duet.aborted = true
+            if (duet.aborted) return abortStep(dt)
+            when (phase) {
+                0 -> {
+                    if (approach(dt)) {
+                        phase = 1
+                        duet.ready[role] = true
+                        facePartner()
+                    }
+                    return false
+                }
+                1 -> {
+                    if (duet.clock < 0f) {
+                        waitT += dt
+                        if (sub == null) {
+                            pose = Sprites.THREE_Q
+                            eyes = Eyes.OPEN
+                            bob = 0f
+                            sy.target = 1f + 0.018f * sin(t * 2.3f)
+                        } else {
+                            runSub(dt)
+                        }
+                        if (waitT > 10f) duet.aborted = true
+                        return false
+                    }
+                    phase = 2
+                }
+            }
+            val done = perform(duet.clock, dt)
+            if (done) duet.finished[role] = true
+            return done
+        }
+
+        private fun abortStep(dt: Float): Boolean {
+            if (mover.inCorner) {
+                mover.step(0, 0f, dt, false)
+                return false
+            }
+            if (free) {
+                // 뛰는 중이거나 친구 머리 위에 있었으면 그냥 떨어져요
+                current = Fall(0f, 0f).also {
+                    it.started = true
+                    it.start()
+                }
+                return false
+            }
+            if (outro < 0f) {
+                outro = 0f
+                (sub as? Sleep)?.wake()
+                if (sub !is Sleep) {
+                    sub?.end()
+                    sub = null
+                }
+                emitQuestion()
+            }
+            outro += dt
+            if (!runSub(dt)) {
+                pose = Sprites.FRONT
+                eyes = Eyes.OPEN
+                bob = 0f
+                lift = 0f
+            }
+            return outro > 0.7f && sub == null
+        }
+
+        private fun approach(dt: Float): Boolean {
+            if (mover.inCorner) {
+                mover.step(0, 0f, dt, false)
+                return false
+            }
+            val tp = perimeterPos(duet.spotSf, duet.spotS[role])
+            val d = delta(ppos(), tp)
+            if (abs(d) < unit * 0.8f) {
+                if (surface == duet.spotSf) s = duet.spotS[role].coerceIn(0f, len(surface))
+                bob = 0f
+                pose = Sprites.FRONT
+                sx.value = 1.08f
+                sy.value = 0.92f
+                return true
+            }
+            val far = abs(d) > screenW * 0.5f
+            val maxV = (if (far) 22f else 11f) * unit
+            mover.step(if (d > 0f) 1 else -1, min(maxV, abs(d) * 5f + unit * 2f), dt, far)
+            return false
+        }
+
+        override fun end() {
+            if (!duet.finished[role]) duet.aborted = true
+            sub?.end()
+            sub = null
+            mover.finish()
+            bob = 0f
+            lift = 0f
+            tiltPivot = 4f
+            sx.target = 1f
+            sy.target = 1f
+            tilt.target = 0f
+        }
+
+        // ── 놀이별 안무 ─────────────────────────────────────
+        private fun perform(c: Float, dt: Float): Boolean = when (kind) {
+            Social.GREET -> greet(c, dt)
+            Social.HIGH_FIVE -> highFive(c, dt)
+            Social.DANCE -> dance(c, dt)
+            Social.HAMMER -> hammer(c)
+            Social.NUZZLE -> nuzzle(c)
+            Social.CHASE -> chase(c, dt)
+            Social.FOLLOW -> follow(c, dt)
+            Social.STACK -> stack(c, dt)
+            Social.PRANK -> prank(c, dt)
+            Social.SLEEP_TOGETHER -> sleepTogether(c, dt)
+            Social.BUMP -> bump(c, dt)
+            Social.JEALOUS -> jealous(c, dt)
+            Social.WATCH -> watch(c)
+        }
+
+        /** 마주 보고 차례로 콩 */
+        private fun greet(c: Float, dt: Float): Boolean {
+            if (once(1)) facePartner()
+            if (c >= (if (role == 0) 0.05f else 0.32f) && once(2)) sub = startSub(Hop(1, 5f, happy = true))
+            if (role == 0 && c >= 0.6f && once(3)) emitNote()
+            if (!runSub(dt)) {
+                pose = Sprites.THREE_Q
+                eyes = Eyes.HAPPY
+            }
+            return c >= 1.5f && sub == null
+        }
+
+        /** 동시에 뛰어올라 공중에서 짝! */
+        private fun highFive(c: Float, dt: Float): Boolean {
+            if (once(1)) facePartner()
+            if (c >= 0.15f && once(2)) sub = startSub(Leap(towardPartner(), 2f, 6f, 0.55f, back = true))
+            if (role == 0 && c >= 0.15f + 0.27f && once(3)) emitBetween(partner, Particle.STAR, 0.7f)
+            if (!runSub(dt)) {
+                pose = Sprites.FRONT
+                eyes = if (c > 0.5f) Eyes.HAPPY else Eyes.OPEN
+            }
+            return c >= 1.3f && sub == null
+        }
+
+        /** 번갈아 콩콩 */
+        private fun dance(c: Float, dt: Float): Boolean {
+            val beat = 0.6f
+            val off = if (role == 0) 0f else 0.3f
+            for (i in 0 until 4) if (c >= off + i * beat && once(i + 1)) sub = startSub(Hop(1, 6f, dance = true))
+            if (role == 1 && c >= 0.2f && once(10)) emitNote()
+            if (!runSub(dt)) {
+                pose = Sprites.FRONT
+                eyes = Eyes.HAPPY
+            }
+            return c >= 4 * beat + 0.5f && sub == null
+        }
+
+        /** 마주 보고 번갈아 망치질(대장간 박자) */
+        private fun hammer(c: Float): Boolean {
+            if (once(1)) {
+                facePartner()
+                sx.value = 0.6f
+            }
+            eyes = Eyes.OPEN
+            when {
+                c < 0.35f -> pose = Sprites.THREE_Q
+                c < 0.75f -> pose = Sprites.THREE_Q_HAMMER
+                c < 4.8f -> {
+                    val period = 0.64f
+                    val k = ((c - 0.75f) + role * period / 2f) % period
+                    val frame = if (k < 0.24f) 0 else if (k < 0.34f) 1 else 2
+                    if (frame == 2 && lastFrame != 2) {
+                        sy.value = 0.9f
+                        sx.value = 1.06f
+                        spawnSparks()
+                    }
+                    lastFrame = frame
+                    pose = Sprites.SIDE_HAMMER[frame]
+                    bob = if (frame == 0) -0.25f else 0f
+                }
+                else -> {
+                    pose = Sprites.THREE_Q
+                    bob = 0f
+                    eyes = Eyes.HAPPY
+                }
+            }
+            return c >= 5.2f
+        }
+
+        /** 몸 비비기 */
+        private fun nuzzle(c: Float): Boolean {
+            if (once(1)) facePartner()
+            pose = Sprites.FRONT_CROUCH
+            eyes = Eyes.HAPPY
+            tiltPivot = 1.5f
+            tilt.target = if (c < 2.4f) towardPartner() * (7f + 4f * sin(c * 5f + role * PI.toFloat())) else 0f
+            sy.target = 0.93f
+            sx.target = 1.05f
+            if (c >= 0.4f + role * 0.8f && once(2)) spawnHeart()
+            if (role == 0 && c >= 2.0f && once(3)) spawnHeart()
+            if (c >= 2.7f) {
+                tiltPivot = 4f
+                return true
+            }
+            return false
+        }
+
+        /** 술래잡기: role 0이 술래. 벽이고 천장이고 한 바퀴 빙빙 돌아요 */
+        private fun chase(c: Float, dt: Float): Boolean {
+            if (duet.flag == 0) {
+                val d = delta(ppos(), partner.ppos())
+                if (role == 0) {
+                    when {
+                        c < 0.9f -> {
+                            // 하나, 둘, 셋… 눈 감고 숫자 세기
+                            if (once(20)) facePartner()
+                            pose = Sprites.FRONT
+                            eyes = Eyes.BLINK
+                            bob = 0f
+                            return false
+                        }
+                        abs(d) < unit * 8f && !mover.inCorner -> { duet.flag = 1; duet.flagAt = c }
+                        c > 10f -> { duet.flag = 2; duet.flagAt = c }
+                        else -> {
+                            mover.step(if (d > 0f) 1 else -1, 25f * unit, dt, true)
+                            eyes = Eyes.HAPPY
+                            return false
+                        }
+                    }
+                } else {
+                    mover.step(if (d > 0f) -1 else 1, 18f * unit, dt, true)
+                    eyes = if (abs(d) < unit * 20f) Eyes.TALL else Eyes.HAPPY
+                    return false
+                }
+            }
+            if (mover.inCorner) {
+                mover.step(0, 0f, dt, true)
+                return false
+            }
+            bob = 0f
+            val k = c - duet.flagAt
+            if (duet.flag == 1) {
+                if (once(1)) {
+                    facePartner()
+                    sub = startSub(if (role == 1) Surprised() else Hop(1, 6f, happy = true))
+                }
+                if (role == 1 && k >= 0.9f && once(2)) sub = startSub(Hop(1, 5f, happy = true))
+            } else if (role == 1 && once(1)) {
+                facePartner()
+                sub = startSub(Hop(2, 5f, happy = true))
+            }
+            if (!runSub(dt)) {
+                val tired = duet.flag == 2 && role == 0
+                pose = if (tired) Sprites.FRONT_CROUCH else Sprites.FRONT
+                eyes = if (tired) Eyes.BLINK else Eyes.HAPPY
+            }
+            return k >= 1.8f && sub == null
+        }
+
+        /** 졸졸 따라가기: role 0이 앞장 */
+        private fun follow(c: Float, dt: Float): Boolean {
+            if (duet.flag == 0) {
+                if (role == 0) {
+                    if (once(1)) {
+                        val sign = if (rnd.nextFloat() < 0.5f) 1f else -1f
+                        duet.target = ppos() + sign * perimeter * rnd.range(0.25f, 0.45f)
+                        duet.dir = sign
+                    }
+                    val d = delta(ppos(), duet.target)
+                    if ((abs(d) < unit && !mover.inCorner) || c > 14f) {
+                        duet.flag = 1
+                        duet.flagAt = c
+                    } else {
+                        mover.step(if (d > 0f) 1 else -1, min(10f * unit, abs(d) * 5f + unit * 2f), dt, false)
+                        eyes = Eyes.OPEN
+                        return false
+                    }
+                } else {
+                    val lp = partner.ppos() - duet.dir * 10f * unit
+                    val d = delta(ppos(), lp)
+                    if (abs(d) > unit * 1.5f || mover.inCorner) {
+                        mover.step(if (d > 0f) 1 else -1, min(16f * unit, abs(d) * 4f + unit * 2f), dt, false)
+                    } else {
+                        pose = Sprites.THREE_Q
+                        facePartner()
+                        bob = 0f
+                    }
+                    eyes = Eyes.HAPPY
+                    return false
+                }
+            }
+            if (mover.inCorner) {
+                mover.step(0, 0f, dt, false)
+                return false
+            }
+            bob = 0f
+            val k = c - duet.flagAt
+            if (once(2)) facePartner()
+            if (k >= 0.15f + role * 0.25f && once(3)) sub = startSub(Hop(1, 5f, happy = true))
+            if (!runSub(dt)) {
+                pose = Sprites.THREE_Q
+                eyes = Eyes.HAPPY
+            }
+            return k >= 1.3f && sub == null
+        }
+
+        /** 탑 쌓기: role 1이 role 0 머리 위로 폴짝 올라타요 */
+        private fun stack(c: Float, dt: Float): Boolean {
+            if (role == 0) {
+                if (once(1)) facePartner()
+                if (duet.flag >= 1 && once(2)) {
+                    sy.value = 0.72f
+                    sx.value = 1.25f
+                    flashEyes(Eyes.TALL, 0.3f)
+                }
+                if (duet.flag == 1 && c in 1.6f..3.3f) {
+                    // 친구를 태우고 몇 걸음 걸어요
+                    val dir = duet.dir.toInt()
+                    val lim = unit * 9f
+                    val ns = (s + dir * 6f * unit * dt).coerceIn(lim, max(lim, len(surface) - lim))
+                    carried += abs(ns - s)
+                    s = ns
+                    if (facing != dir) turn(dir)
+                    val cycle = carried / (unit * 1.15f)
+                    pose = Sprites.SIDE_WALK[floor(cycle).toInt().mod(4)]
+                    eyes = Eyes.HAPPY
+                } else {
+                    bob = 0f
+                    pose = Sprites.FRONT
+                    eyes = if (duet.flag >= 1) Eyes.HAPPY else Eyes.OPEN
+                }
+                if (duet.flag == 2 && once(3)) {
+                    sy.value = 1.15f
+                    sx.value = 0.9f
+                }
+                return duet.flag == 2 && c >= duet.flagAt + 0.8f
+            }
+            when {
+                c < 0.25f -> {
+                    if (once(1)) facePartner()
+                    pose = Sprites.FRONT_CROUCH
+                    sx.target = 1.15f
+                    sy.target = 0.82f
+                }
+                duet.flag == 0 -> {
+                    if (once(2)) {
+                        jumpX = x
+                        jumpY = y
+                        free = true
+                        sx.target = 1f
+                        sy.target = 1f
+                        sx.value = 0.8f
+                        sy.value = 1.3f
+                    }
+                    val p = min(1f, (c - 0.25f) / 0.5f)
+                    val (hx, hy) = partnerHead()
+                    val arc = 5f * unit * sin(PI.toFloat() * p)
+                    x = jumpX + (hx - jumpX) * p + upX() * arc
+                    y = jumpY + (hy - jumpY) * p + upY() * arc
+                    pose = if (p < 0.6f) Sprites.ARMS_UP else Sprites.ARMS_MID
+                    eyes = Eyes.HAPPY
+                    shadow = 0f
+                    if (p >= 1f) {
+                        duet.flag = 1
+                        duet.flagAt = c
+                        duet.dir = if (partner.s < len(partner.surface) / 2f) 1f else -1f
+                        sx.value = 1.2f
+                        sy.value = 0.8f
+                    }
+                }
+                duet.flag == 1 && c < 3.7f -> {
+                    val (hx, hy) = partnerHead()
+                    x = hx
+                    y = hy
+                    facing = partner.facing
+                    pose = Sprites.FRONT_CROUCH
+                    eyes = Eyes.HAPPY
+                    tilt.target = partner.tilt.value
+                    shadow = 0f
+                    if (c >= 2.0f && once(3)) spawnHeart()
+                }
+                duet.flag == 1 -> {
+                    if (once(4)) {
+                        jumpX = x
+                        jumpY = y
+                        jumpAt = c
+                        val l = len(partner.surface)
+                        val opts = listOf(partner.s - duet.dir * 11f * unit, partner.s + duet.dir * 11f * unit)
+                        landS = opts.firstOrNull { it in 0f..l } ?: partner.s.coerceIn(0f, l)
+                        sy.value = 1.2f
+                        tilt.target = 0f
+                    }
+                    val p = min(1f, (c - jumpAt) / 0.5f)
+                    val tx = baseX(partner.surface, landS)
+                    val ty = baseY(partner.surface, landS)
+                    val arc = 6f * unit * sin(PI.toFloat() * p)
+                    x = jumpX + (tx - jumpX) * p + upX() * arc
+                    y = jumpY + (ty - jumpY) * p + upY() * arc
+                    pose = if (p < 0.6f) Sprites.ARMS_UP else Sprites.ARMS_MID
+                    eyes = Eyes.HAPPY
+                    if (p >= 1f) {
+                        surface = partner.surface
+                        s = landS
+                        free = false
+                        lift = 0f
+                        sx.value = 1.3f
+                        sy.value = 0.7f
+                        shadow = 1f
+                        sync()
+                        spawnDust()
+                        duet.flag = 2
+                        duet.flagAt = c
+                    }
+                }
+                else -> {
+                    if (c >= duet.flagAt + 0.2f && once(5)) sub = startSub(Hop(1, 5f, happy = true))
+                    if (!runSub(dt)) {
+                        pose = Sprites.FRONT
+                        eyes = Eyes.HAPPY
+                    }
+                    return c >= duet.flagAt + 0.9f && sub == null
+                }
+            }
+            return false
+        }
+
+        /** 놀래키기: role 0이 살금살금 다가가서 왁! */
+        private fun prank(c: Float, dt: Float): Boolean {
+            if (role == 1) {
+                if (duet.flag == 0) {
+                    if (once(1)) {
+                        turn(-towardPartner())
+                        sub = startSub(Tinker(60f, keepFacing = true))
+                    }
+                    runSub(dt)
+                    if (c > 14f) duet.flag = 3
+                    return false
+                }
+                if (duet.flag == 3) return true
+                val k = c - duet.flagAt
+                if (once(2)) {
+                    sub?.end()
+                    sub = startSub(Surprised())
+                }
+                if (k >= 0.8f && once(3)) facePartner()
+                if (k >= 1.0f && once(4)) sub = startSub(Hop(1, 5f, happy = true))
+                if (!runSub(dt)) {
+                    pose = Sprites.THREE_Q
+                    eyes = if (k < 1f) Eyes.TALL else Eyes.HAPPY
+                }
+                return k >= 1.9f && sub == null
+            }
+            if (duet.flag == 0) {
+                val d = delta(ppos(), partner.ppos())
+                when {
+                    abs(d) <= unit * 7.5f && !mover.inCorner -> { duet.flag = 1; duet.flagAt = c }
+                    c > 14f -> { duet.flag = 3; return true }
+                    else -> {
+                        val far = abs(d) > screenW * 0.35f
+                        mover.step(if (d > 0f) 1 else -1, if (far) 12f * unit else 4.5f * unit, dt, false)
+                        eyes = Eyes.HAPPY
+                        sy.target = if (far) 1f else 0.86f
+                        return false
+                    }
+                }
+            }
+            if (mover.inCorner) {
+                mover.step(0, 0f, dt, false)
+                return false
+            }
+            bob = 0f
+            val k = c - duet.flagAt
+            if (once(1)) {
+                facePartner()
+                sy.target = 1f
+                sub = startSub(Hop(1, 4f))
+            }
+            if (k >= 1.0f && once(2)) sub = startSub(Hop(1, 5f, happy = true))
+            if (!runSub(dt)) {
+                pose = Sprites.FRONT
+                eyes = Eyes.HAPPY
+            }
+            return k >= 1.9f && sub == null
+        }
+
+        /** 같이 낮잠: role 1이 자고 있으면 role 0이 옆에 와서 기지개 켜고 같이 자요 */
+        private fun sleepTogether(c: Float, dt: Float): Boolean {
+            if (role == 1) {
+                if (c >= duet.dur && once(1)) (sub as? Sleep)?.wake()
+                if (!runSub(dt)) {
+                    pose = Sprites.FRONT
+                    eyes = Eyes.HAPPY
+                    return c >= duet.dur + 1.0f
+                }
+                return false
+            }
+            if (once(1)) facePartner()
+            if (c < 0.6f) {
+                pose = Sprites.ARMS_UP
+                eyes = Eyes.BLINK
+                sy.target = 1.1f
+                return false
+            }
+            if (once(2)) {
+                sy.target = 1f
+                sub = startSub(Sleep(Float.MAX_VALUE))
+            }
+            if (c >= duet.dur - 0.4f && once(3)) (sub as? Sleep)?.wake()
+            if (!runSub(dt)) {
+                if (once(4)) {
+                    sub = startSub(Hop(1, 5f, happy = true))
+                    return false
+                }
+                return true
+            }
+            return false
+        }
+
+        /** 마주 보고 걷다가 쿵! 둘 다 뒤로 콩 튕겨요 */
+        private fun bump(c: Float, dt: Float): Boolean {
+            if (once(1)) {
+                sx.value = 1.3f
+                sy.value = 0.72f
+                flashEyes(Eyes.TALL, 0.5f)
+                if (role == 0) emitBetween(partner, Particle.BANG, 0.6f)
+                sub = startSub(Leap(-towardPartner(), 3f, 3f, 0.35f, back = false, look = Eyes.TALL))
+            }
+            if (!runSub(dt)) {
+                pose = Sprites.FRONT
+                eyes = if (c < 1.0f) Eyes.BLINK else Eyes.OPEN
+                tilt.target = if (c < 1.1f) sin(c * 18f) * 6f else 0f
+            }
+            return c >= 1.3f && sub == null
+        }
+
+        /** 친구가 쓰다듬받는 걸 보고 달려와서 나도! 나도! */
+        private fun jealous(c: Float, dt: Float): Boolean {
+            if (once(1)) facePartner()
+            if (c >= 0.1f && once(2)) {
+                spawnBang()
+                sub = startSub(Hop(1, 5f))
+            }
+            if (c >= 0.9f && once(3)) sub = startSub(Hop(1, 5f))
+            if (!runSub(dt)) {
+                pose = Sprites.THREE_Q
+                eyes = Eyes.OPEN
+            }
+            return sub == null && (c >= 3f || (c >= 1.6f && !partner.isBeingPetted))
+        }
+
+        /** 친구가 집혀 가거나 떨어지면 눈 동그랗게 하고 쳐다봐요 */
+        private fun watch(c: Float): Boolean {
+            val dir = towardPartner()
+            if (dir != facing) turn(dir)
+            pose = Sprites.THREE_Q
+            eyes = if (c < 0.7f) Eyes.TALL else Eyes.OPEN
+            bob = 0f
+            if (partner.isDragging || partner.free) mark = c
+            return c - mark > 0.8f || c > 6f
         }
     }
 
@@ -1304,6 +2231,9 @@ class Particle(
         const val BANG = 2
         const val HEART = 3
         const val DUST = 4
+        const val STAR = 5
+        const val NOTE = 6
+        const val QUESTION = 7
     }
 }
 
@@ -1328,4 +2258,6 @@ data class PetCommand(
     val dy: Float? = null,
     val side: String? = null,
     val seconds: Float? = null,
+    val game: String? = null,
+    val with: String? = null,
 )

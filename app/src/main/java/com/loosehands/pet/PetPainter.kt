@@ -5,6 +5,7 @@ import android.graphics.Paint
 import com.loosehands.pet.engine.Cell
 import com.loosehands.pet.engine.Particle
 import com.loosehands.pet.engine.PetEngine
+import com.loosehands.pet.engine.PetPalette
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -30,9 +31,17 @@ object PetPainter {
     private val GLYPH_Z = listOf("OOOO", "..O.", ".O..", "OOOO")
     private val GLYPH_BANG = listOf("O", "O", "O", ".", "O")
     private val GLYPH_HEART = listOf(".O.O.", "OOOOO", "OOOOO", ".OOO.", "..O..")
+    private val GLYPH_STAR = listOf("..O..", ".OOO.", "OOOOO", ".OOO.", ".O.O.")
+    private val GLYPH_NOTE = listOf("..OO", "..O.", "..O.", "OOO.", "OO..")
+    private val GLYPH_QUESTION = listOf("OOO", "..O", ".O.", "...", ".O.")
+
+    private val defaultPalette = PetPalette(PetPalette.ORIGINAL)
 
     /** (ox, oy)는 이 캔버스의 왼쪽 위가 화면에서 어디인지예요. */
-    fun draw(c: Canvas, e: PetEngine, ox: Float, oy: Float) {
+    fun draw(c: Canvas, e: PetEngine, ox: Float, oy: Float, palette: PetPalette = defaultPalette) {
+        cellPaints[Cell.BODY].color = palette.body
+        cellPaints[Cell.SHADE].color = palette.shade
+        cellPaints[Cell.EYE].color = palette.eye
         val u = e.unit
         val fx = e.x - ox
         val fy = e.y - oy
@@ -99,6 +108,22 @@ object PetPainter {
                 particlePaint.color = 0xFFE5627C.toInt()
                 particlePaint.alpha = (255 * fade(k)).toInt()
                 glyph(c, GLYPH_HEART, x, y, u * 0.45f, particlePaint)
+            }
+            Particle.STAR -> {
+                particlePaint.color = 0xFFFFC93C.toInt()
+                particlePaint.alpha = (255 * fade(k)).toInt()
+                val pop = if (k < 0.2f) 0.5f + 2.5f * k else 1f
+                glyph(c, GLYPH_STAR, x, y, u * 0.5f * pop, particlePaint)
+            }
+            Particle.NOTE -> {
+                particlePaint.color = 0xFF7A6CF0.toInt()
+                particlePaint.alpha = (255 * fade(k)).toInt()
+                glyph(c, GLYPH_NOTE, x, y, u * 0.42f, particlePaint)
+            }
+            Particle.QUESTION -> {
+                particlePaint.color = EYE
+                particlePaint.alpha = (255 * fade(k)).toInt()
+                glyph(c, GLYPH_QUESTION, x, y, u * 0.5f, particlePaint)
             }
         }
     }

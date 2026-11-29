@@ -37,17 +37,16 @@ class ClaudeChat(private val prefs: Prefs) {
     private var client: AnthropicClient? = null
     private var clientKey = ""
 
-    fun send(text: String, state: String, onReply: (Reply) -> Unit) {
+    fun send(text: String, state: String, name: String, colorName: String, onReply: (Reply) -> Unit) {
         val key = prefs.apiKey
         if (key.isBlank()) {
             main.post { onReply(Reply("설정 화면에서 API 키를 먼저 넣어주세요.", emptyList())) }
             return
         }
         val model = prefs.model
-        val name = prefs.petName
         exec.execute {
             val reply = try {
-                request(key, model, name, text, state)
+                request(key, model, name, colorName, text, state)
             } catch (e: Throwable) {
                 Log.w(TAG, "Claude 요청 실패", e)
                 Reply(errorText(e), emptyList())
@@ -74,11 +73,11 @@ class ClaudeChat(private val prefs: Prefs) {
             }
     }
 
-    private fun request(key: String, model: String, name: String, text: String, state: String): Reply {
+    private fun request(key: String, model: String, name: String, colorName: String, text: String, state: String): Reply {
         val clock = SimpleDateFormat("HH:mm", Locale.KOREA).format(Date())
         val userMsg = "[상태] $state · 지금 시각 $clock\n$text"
 
-        val params = PetRequest.build(model, name, history.toList(), userMsg)
+        val params = PetRequest.build(model, name, colorName, history.toList(), userMsg)
 
         val msg = clientFor(key).messages().create(params)
         if (msg.stopReason().orElse(null) == StopReason.REFUSAL) {
@@ -106,14 +105,18 @@ class ClaudeChat(private val prefs: Prefs) {
                         y = a.num("y"),
                         dx = a.num("dx"),
                         dy = a.num("dy"),
-                        side = if (a.isNull("side")) null else a.optString("side"),
+                        side = a.str("side"),
                         seconds = a.num("seconds"),
+                        game = a.str("game"),
+                        with = a.str("with"),
                     ),
                 )
             }
         }
         return Reply(text, list)
     }
+
+    private fun JSONObject.str(k: String): String? = if (!has(k) || isNull(k)) null else optString(k).ifBlank { null }
 
     private fun JSONObject.num(k: String): Float? {
         if (!has(k) || isNull(k)) return null

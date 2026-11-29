@@ -22,11 +22,13 @@ import android.view.Gravity
 import android.view.WindowInsets
 import android.view.WindowManager
 import com.loosehands.pet.engine.PetEngine
+import com.loosehands.pet.engine.PetPalette
+import com.loosehands.pet.engine.PetWorld
 import kotlin.math.roundToInt
 
 /**
- * 앱을 나가도 펫이 화면에 남아 있게 해주는 포그라운드 서비스.
- * "다른 앱 위에 표시" 창 두 개(펫, 말풍선)를 띄우고 매 프레임 엔진을 돌려요.
+ * 앱을 나가도 펫들이 화면에 남아 있게 해주는 포그라운드 서비스.
+ * 펫마다 "다른 앱 위에 표시" 창 두 개(펫, 말풍선)를 띄우고, 매 프레임 세상(PetWorld)을 돌려요.
  */
 class PetService : Service() {
 
@@ -34,7 +36,9 @@ class PetService : Service() {
         const val ACTION_START = "com.loosehands.pet.START"
         const val ACTION_STOP = "com.loosehands.pet.STOP"
         const val ACTION_SAY = "com.loosehands.pet.SAY"
+        const val ACTION_RELOAD = "com.loosehands.pet.RELOAD"
         const val EXTRA_TEXT = "text"
+        const val EXTRA_PET = "pet"
         private const val CHANNEL = "pet"
         private const val NOTI_ID = 1
         /** 펫 창 크기(칸 단위) */
@@ -53,23 +57,48 @@ class PetService : Service() {
             ctx.startService(Intent(ctx, PetService::class.java).setAction(ACTION_STOP))
         }
 
-        fun say(ctx: Context, text: String) {
-            val i = Intent(ctx, PetService::class.java).setAction(ACTION_SAY).putExtra(EXTRA_TEXT, text)
+        /** 설정이 바뀌었을 때(펫 추가/삭제, 이름/색/크기) */
+        fun reload(ctx: Context) {
+            if (isRunning) ctx.startService(Intent(ctx, PetService::class.java).setAction(ACTION_RELOAD))
+        }
+
+        fun say(ctx: Context, petId: String?, text: String) {
+            val i = Intent(ctx, PetService::class.java).setAction(ACTION_SAY).putExtra(EXTRA_TEXT, text).putExtra(EXTRA_PET, petId)
             if (isRunning) ctx.startService(i) else ctx.startForegroundService(i)
+        }
+    }
+
+    /** 펫 한 마리에 딸린 것들 */
+    private inner class Slot(var spec: PetSpec) {
+        val engine = PetEngine().apply {
+            unit = u
+            name = spec.name
+        }
+        var palette = PetPalette(spec.color)
+        val view = PetView(this@PetService, engine, palette)
+        val params = overlayParams((WIN_W * u).roundToInt(), (WIN_H * u).roundToInt())
+        val bubble = BubbleView(this@PetService).apply { setPalette(palette) }
+        val bubbleParams = overlayParams(1, 1)
+        var bubbleAdded = false
+        var bubbleHideAt = Float.MAX_VALUE
+        val chat = ClaudeChat(prefs)
+        var seq = 0
+
+        fun update(sp: PetSpec) {
+            spec = sp
+            engine.name = sp.name
+            if (palette.body != sp.color) {
+                palette = PetPalette(sp.color)
+                view.palette = palette
+                bubble.setPalette(palette)
+            }
         }
     }
 
     private lateinit var wm: WindowManager
     private lateinit var prefs: Prefs
-    private lateinit var chat: ClaudeChat
-    private val engine = PetEngine()
-
-    private var petView: PetView? = null
-    private lateinit var petParams: WindowManager.LayoutParams
-    private lateinit var bubble: BubbleView
-    private lateinit var bubbleParams: WindowManager.LayoutParams
-    private var bubbleAdded = false
-    private var bubbleHideAt = Float.MAX_VALUE
+    private val world = PetWorld()
+    private val slots = LinkedHashMap<String, Slot>()
 
     private var dp = 1f
     private var u = 12f
@@ -78,7 +107,6 @@ class PetService : Service() {
     private var lastFrame = 0L
     private var screenOn = true
     private var frameScheduled = false
-    private var requestSeq = 0
 
     private val frameCallback = Choreographer.FrameCallback { t -> onFrame(t) }
 
@@ -90,7 +118,6 @@ class PetService : Service() {
         super.onCreate()
         isRunning = true
         prefs = Prefs(this)
-        chat = ClaudeChat(prefs)
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         dp = resources.displayMetrics.density
         startInForeground()
@@ -99,7 +126,9 @@ class PetService : Service() {
             stopSelf()
             return
         }
-        setupWindows()
+        u = prefs.sizeDp * dp
+        updateScreen()
+        syncPets()
         registerReceiver(screenReceiver, IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_SCREEN_ON)
@@ -113,7 +142,10 @@ class PetService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
-            ACTION_SAY -> intent.getStringExtra(EXTRA_TEXT)?.let { if (it.isNotBlank()) handleSay(it.trim()) }
+            ACTION_RELOAD -> reload()
+            ACTION_SAY -> intent.getStringExtra(EXTRA_TEXT)?.let {
+                if (it.isNotBlank()) handleSay(intent.getStringExtra(EXTRA_PET), it.trim())
+            }
         }
         return START_STICKY
     }
@@ -123,8 +155,8 @@ class PetService : Service() {
         Choreographer.getInstance().removeFrameCallback(frameCallback)
         frameScheduled = false
         try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
-        petView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
-        if (bubbleAdded) try { wm.removeView(bubble) } catch (_: Exception) {}
+        for (slot in slots.values) removeSlotWindows(slot)
+        slots.clear()
         super.onDestroy()
     }
 
@@ -148,6 +180,29 @@ class PetService : Service() {
 
     // ── 알림 ────────────────────────────────────────────
 
+    private fun buildNotification(): Notification {
+        val specs = Prefs(this).pets
+        val chatIntent = PendingIntent.getActivity(
+            this, 0,
+            Intent(this, ChatActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(EXTRA_PET, specs.first().id),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val stopIntent = PendingIntent.getService(
+            this, 1, Intent(this, PetService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val title = if (specs.size == 1) "${specs[0].name.josa("이", "가")} 화면에서 놀고 있어요"
+        else "펫 ${specs.size}마리가 화면에서 놀고 있어요"
+        return Notification.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat_pet)
+            .setContentTitle(title)
+            .setContentText("눌러서 말 걸기")
+            .setContentIntent(chatIntent)
+            .addAction(Notification.Action.Builder(null, "집어넣기", stopIntent).build())
+            .setOngoing(true)
+            .build()
+    }
+
     private fun startInForeground() {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
@@ -155,27 +210,50 @@ class PetService : Service() {
                 setShowBadge(false)
             },
         )
-        val chatIntent = PendingIntent.getActivity(
-            this, 0, Intent(this, ChatActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        val stopIntent = PendingIntent.getService(
-            this, 1, Intent(this, PetService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        val name = Prefs(this).petName
-        val n = Notification.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_stat_pet)
-            .setContentTitle("${name.josa("이", "가")} 화면에서 놀고 있어요")
-            .setContentText("눌러서 말 걸기")
-            .setContentIntent(chatIntent)
-            .addAction(Notification.Action.Builder(null, "집어넣기", stopIntent).build())
-            .setOngoing(true)
-            .build()
+        val n = buildNotification()
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(NOTI_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
             startForeground(NOTI_ID, n)
+        }
+    }
+
+    // ── 펫들 ────────────────────────────────────────────
+
+    private fun reload() {
+        val newU = prefs.sizeDp * dp
+        if (newU != u) {
+            // 크기가 바뀌면 창을 다 새로 만들어요
+            for (slot in slots.values) {
+                removeSlotWindows(slot)
+                world.remove(slot.engine)
+            }
+            slots.clear()
+            u = newU
+            updateScreen()
+        }
+        syncPets()
+        getSystemService(NotificationManager::class.java).notify(NOTI_ID, buildNotification())
+    }
+
+    private fun syncPets() {
+        val specs = prefs.pets
+        val ids = specs.map { it.id }.toSet()
+        for (id in slots.keys.filter { it !in ids }) {
+            val slot = slots.remove(id) ?: continue
+            removeSlotWindows(slot)
+            world.remove(slot.engine)
+        }
+        for (sp in specs) {
+            val existing = slots[sp.id]
+            if (existing != null) {
+                existing.update(sp)
+                continue
+            }
+            val slot = Slot(sp)
+            world.add(slot.engine)
+            addSlotWindows(slot)
+            slots[sp.id] = slot
         }
     }
 
@@ -193,22 +271,17 @@ class PetService : Service() {
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun setupWindows() {
-        u = prefs.sizeDp * dp
-        engine.unit = u
-        updateScreen()
+    private fun addSlotWindows(slot: Slot) {
+        placePetWindow(slot, force = true)
+        val gesture = PetGesture(slot.engine) { openChat(slot.spec.id) }
+        slot.view.setOnTouchListener { _, e -> gesture.onTouch(e.actionMasked, e.rawX, e.rawY, e.eventTime) }
+        wm.addView(slot.view, slot.params)
+        slot.bubble.setOnClickListener { hideBubble(slot) }
+    }
 
-        val view = PetView(this, engine)
-        petParams = overlayParams((WIN_W * u).roundToInt(), (WIN_H * u).roundToInt())
-        placePetWindow(force = true)
-        val gesture = PetGesture(engine) { openChat() }
-        view.setOnTouchListener { _, e -> gesture.onTouch(e.actionMasked, e.rawX, e.rawY, e.eventTime) }
-        wm.addView(view, petParams)
-        petView = view
-
-        bubble = BubbleView(this)
-        bubbleParams = overlayParams(1, 1)
-        bubble.setOnClickListener { hideBubble() }
+    private fun removeSlotWindows(slot: Slot) {
+        try { wm.removeView(slot.view) } catch (_: Exception) {}
+        hideBubble(slot)
     }
 
     private fun updateScreen() {
@@ -224,7 +297,7 @@ class PetService : Service() {
             val st = m.windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars())
             top = st.top
             bottomInset = ins.bottom
-            engine.setScreen(screenW.toFloat(), top + 8 * dp, (h - bottomInset).toFloat() - 6 * dp)
+            world.setScreen(screenW.toFloat(), top + 8 * dp, (h - bottomInset).toFloat() - 6 * dp)
         } else {
             val dm = DisplayMetrics()
             @Suppress("DEPRECATION")
@@ -232,7 +305,7 @@ class PetService : Service() {
             screenW = dm.widthPixels
             top = dimen("status_bar_height")
             bottomInset = dimen("navigation_bar_height")
-            engine.setScreen(screenW.toFloat(), top + 8 * dp, (dm.heightPixels - bottomInset).toFloat() - 6 * dp)
+            world.setScreen(screenW.toFloat(), top + 8 * dp, (dm.heightPixels - bottomInset).toFloat() - 6 * dp)
         }
         statusTop = top
     }
@@ -243,17 +316,19 @@ class PetService : Service() {
         return if (id > 0) resources.getDimensionPixelSize(id) else 0
     }
 
-    private fun placePetWindow(force: Boolean = false) {
+    private fun placePetWindow(slot: Slot, force: Boolean = false) {
         // 벽이나 천장에 붙으면 그림이 돌아가니까 몸 가운데를 기준으로 창을 놓아요
-        val wx = (engine.centerX - WIN_W / 2 * u).roundToInt()
-        val wy = (engine.centerY - WIN_H / 2 * u).roundToInt()
-        if (force || wx != petParams.x || wy != petParams.y) {
-            petParams.x = wx
-            petParams.y = wy
-            petView?.let { wm.updateViewLayout(it, petParams) }
+        val e = slot.engine
+        val wx = (e.centerX - WIN_W / 2 * u).roundToInt()
+        val wy = (e.centerY - WIN_H / 2 * u).roundToInt()
+        val p = slot.params
+        if (force || wx != p.x || wy != p.y) {
+            p.x = wx
+            p.y = wy
+            if (!force) wm.updateViewLayout(slot.view, p)
         }
-        petView?.originX = wx.toFloat()
-        petView?.originY = wy.toFloat()
+        slot.view.originX = wx.toFloat()
+        slot.view.originY = wy.toFloat()
     }
 
     // ── 프레임 ──────────────────────────────────────────
@@ -266,77 +341,83 @@ class PetService : Service() {
 
     private fun onFrame(t: Long) {
         frameScheduled = false
-        if (!isRunning || petView == null) return
+        if (!isRunning || slots.isEmpty()) return
         val dt = if (lastFrame == 0L) 1f / 60f else (t - lastFrame) / 1e9f
         lastFrame = t
-        engine.update(dt)
-        placePetWindow()
-        petView?.invalidate()
-
-        if (bubbleAdded) {
-            bubble.tick(dt)
-            positionBubble()
-            if (!bubble.thinking && !bubble.isTyping && engine.time > bubbleHideAt) hideBubble()
+        world.update(dt)
+        for (slot in slots.values) {
+            placePetWindow(slot)
+            slot.view.invalidate()
+            if (slot.bubbleAdded) {
+                slot.bubble.tick(dt)
+                positionBubble(slot)
+                if (!slot.bubble.thinking && !slot.bubble.isTyping && world.time > slot.bubbleHideAt) hideBubble(slot)
+            }
         }
         if (screenOn) scheduleFrame()
     }
 
     // ── 말풍선 ──────────────────────────────────────────
 
-    private fun showBubble(size: Pair<Int, Int>) {
-        bubbleParams.width = size.first
-        bubbleParams.height = size.second
-        positionBubble(force = true)
-        if (!bubbleAdded) {
-            wm.addView(bubble, bubbleParams)
-            bubbleAdded = true
+    private fun showBubble(slot: Slot, size: Pair<Int, Int>) {
+        slot.bubbleParams.width = size.first
+        slot.bubbleParams.height = size.second
+        positionBubble(slot, force = true)
+        if (!slot.bubbleAdded) {
+            wm.addView(slot.bubble, slot.bubbleParams)
+            slot.bubbleAdded = true
         } else {
-            wm.updateViewLayout(bubble, bubbleParams)
+            wm.updateViewLayout(slot.bubble, slot.bubbleParams)
         }
     }
 
-    private fun hideBubble() {
-        if (!bubbleAdded) return
-        try { wm.removeView(bubble) } catch (_: Exception) {}
-        bubbleAdded = false
+    private fun hideBubble(slot: Slot) {
+        if (!slot.bubbleAdded) return
+        try { wm.removeView(slot.bubble) } catch (_: Exception) {}
+        slot.bubbleAdded = false
     }
 
-    private fun positionBubble(force: Boolean = false) {
-        val bw = bubbleParams.width
-        val bh = bubbleParams.height
+    private fun positionBubble(slot: Slot, force: Boolean = false) {
+        val e = slot.engine
+        val bp = slot.bubbleParams
+        val bw = bp.width
+        val bh = bp.height
         val clear = 7.5f * u
         val margin = (6 * dp).roundToInt()
-        val left = (engine.centerX - bw / 2f).roundToInt().coerceIn(margin, (screenW - bw - margin).coerceAtLeast(margin))
+        val left = (e.centerX - bw / 2f).roundToInt().coerceIn(margin, (screenW - bw - margin).coerceAtLeast(margin))
         // 보통은 머리 위에, 천장에 매달려 있어서 위에 자리가 없으면 아래에 띄워요
-        var top = (engine.centerY - clear - bh).roundToInt()
+        var top = (e.centerY - clear - bh).roundToInt()
         val below = top < statusTop + margin
-        if (below) top = (engine.centerY + clear).roundToInt()
-        bubble.tailOnTop = below
-        bubble.tailX = engine.centerX - left
-        if (force || left != bubbleParams.x || top != bubbleParams.y) {
-            bubbleParams.x = left
-            bubbleParams.y = top
-            if (bubbleAdded && !force) wm.updateViewLayout(bubble, bubbleParams)
+        if (below) top = (e.centerY + clear).roundToInt()
+        slot.bubble.tailOnTop = below
+        slot.bubble.tailX = e.centerX - left
+        if (force || left != bp.x || top != bp.y) {
+            bp.x = left
+            bp.y = top
+            if (slot.bubbleAdded && !force) wm.updateViewLayout(slot.bubble, bp)
         }
     }
 
     // ── 대화 ────────────────────────────────────────────
 
-    private fun handleSay(text: String) {
-        val seq = ++requestSeq
-        showBubble(bubble.showThinking())
-        engine.thinking = true
-        chat.send(text, engine.describe()) { reply ->
-            if (seq != requestSeq || !isRunning) return@send
-            engine.thinking = false
-            showBubble(bubble.showText(reply.text))
-            bubbleHideAt = engine.time + (2.5f + reply.text.length * 0.09f).coerceIn(3.5f, 12f)
-            engine.command(reply.commands)
+    private fun handleSay(petId: String?, text: String) {
+        val slot = petId?.let { slots[it] } ?: slots.values.firstOrNull() ?: return
+        val seq = ++slot.seq
+        showBubble(slot, slot.bubble.showThinking())
+        slot.engine.thinking = true
+        slot.chat.send(text, slot.engine.describe(), slot.spec.name, PetPalette.nameOf(slot.spec.color)) { reply ->
+            if (seq != slot.seq || !isRunning || slots[slot.spec.id] !== slot) return@send
+            slot.engine.thinking = false
+            showBubble(slot, slot.bubble.showText(reply.text))
+            slot.bubbleHideAt = world.time + (2.5f + reply.text.length * 0.09f).coerceIn(3.5f, 12f)
+            slot.engine.command(reply.commands)
         }
     }
 
-    private fun openChat() {
-        val i = Intent(this, ChatActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    private fun openChat(petId: String) {
+        val i = Intent(this, ChatActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .putExtra(EXTRA_PET, petId)
         try { startActivity(i) } catch (_: Exception) {}
     }
 }

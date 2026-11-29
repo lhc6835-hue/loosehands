@@ -10,6 +10,7 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import android.util.TypedValue
 import android.view.View
+import com.loosehands.pet.engine.PetPalette
 import com.loosehands.pet.engine.Sprites
 import kotlin.math.ceil
 import kotlin.math.min
@@ -45,6 +46,15 @@ class BubbleView(context: Context) : View(context) {
     }
     private val miniPaint = Paint().apply { color = PetPainter.BODY }
     private val miniEye = Paint().apply { color = PetPainter.EYE }
+
+    /** 펫 색에 맞춰 테두리와 풍선 속 작은 펫 색을 바꿔요 */
+    fun setPalette(p: PetPalette) {
+        dashed.color = p.body
+        ring.color = p.body
+        miniPaint.color = p.body
+        miniEye.color = p.eye
+        invalidate()
+    }
 
     /** 꼬리가 향할 x (이 뷰 기준) */
     var tailX = 0f
