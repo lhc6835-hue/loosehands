@@ -18,6 +18,10 @@ import kotlin.math.sign
  * 좌표는 화면 좌표(rawX/rawY)를 넣어주면 돼요.
  */
 class PetGesture(private val engine: PetEngine, private val onTap: () -> Unit) {
+    companion object {
+        private const val LONG_PRESS_MS = 160L
+    }
+
     private val handler = Handler(Looper.getMainLooper())
     private var downX = 0f
     private var downY = 0f
@@ -37,8 +41,9 @@ class PetGesture(private val engine: PetEngine, private val onTap: () -> Unit) {
     private var dirY = 0
     private var runY = 0f
 
+    // 살짝 누르고 있으면(손가락이 조금 떨려도) 바로 집어요
     private val longPress = Runnable {
-        if (!petting && maxDist < engine.unit * 2f) startDrag()
+        if (!petting && maxDist < engine.unit * 3f) startDrag()
     }
 
     private fun startDrag() {
@@ -51,7 +56,8 @@ class PetGesture(private val engine: PetEngine, private val onTap: () -> Unit) {
 
     private fun stroke(sign: Int) {
         reversals++
-        if (reversals >= 2 || petting) {
+        // 한 번 왔다 갔다 하면 쓰다듬기로 확정해요
+        if (reversals >= 1 || petting) {
             petting = true
             handler.removeCallbacks(longPress)
             engine.petStroke(sign)
@@ -61,7 +67,7 @@ class PetGesture(private val engine: PetEngine, private val onTap: () -> Unit) {
     private fun track(d: Float, isX: Boolean) {
         val sg = sign(d).toInt()
         if (sg == 0) return
-        val minStroke = engine.unit * 0.8f
+        val minStroke = engine.unit * 0.6f
         if (isX) {
             if (sg != dirX && dirX != 0) {
                 if (runX > minStroke) stroke(sg)
@@ -90,7 +96,7 @@ class PetGesture(private val engine: PetEngine, private val onTap: () -> Unit) {
                 petting = false
                 reversals = 0
                 dirX = 0; dirY = 0; runX = 0f; runY = 0f
-                handler.postDelayed(longPress, 320)
+                handler.postDelayed(longPress, LONG_PRESS_MS)
             }
             MotionEvent.ACTION_MOVE -> {
                 val dt = (time - lastT).coerceAtLeast(1) / 1000f
@@ -104,8 +110,8 @@ class PetGesture(private val engine: PetEngine, private val onTap: () -> Unit) {
                     engine.dragTo(x, y)
                 } else {
                     if (abs(dx) >= abs(dy)) track(dx, true) else track(dy, false)
-                    // 문지르는 게 아니라 멀리 끌어당기면 집어 들어요
-                    if (!petting && maxDist > engine.unit * 6f) startDrag()
+                    // 문지르는 게 아니라 한쪽으로 끌면 바로 집어 들어요
+                    if (!petting && maxDist > engine.unit * 4.5f) startDrag()
                 }
             }
             MotionEvent.ACTION_UP -> {

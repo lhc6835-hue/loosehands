@@ -19,8 +19,11 @@ import kotlin.random.Random
 
 private val COLORS = arrayOf(Color(0xD97656), Color(0xBC664A), Color(0x8A8A8A), Color(0x5E5E5E), Color(0x131313))
 
+private var showBounds = false
+
 fun main(args: Array<String>) {
     if (args.getOrNull(1) == "keyboard") return keyboardDemo(File(args[0]).apply { mkdirs() })
+    showBounds = args.getOrNull(1) == "bounds"
     val out = File(args.getOrElse(0) { "preview-frames" }).apply { mkdirs() }
     val W = 540
     val H = 960
@@ -93,6 +96,17 @@ fun main(args: Array<String>) {
         g.stroke = BasicStroke(2f)
         g.drawRect(0, top.toInt(), W - 1, (floor - top).toInt())
         for ((i, p) in pets.withIndex()) draw(g, p, palettes[i])
+        if (showBounds) {
+            // 오버레이 창(터치 영역)이 될 사각형
+            g.color = Color(0, 150, 255)
+            g.stroke = BasicStroke(1f)
+            val bb = FloatArray(4)
+            for (p in pets) {
+                p.bounds(bb)
+                val pad = 0.6f * p.unit
+                g.drawRect((bb[0] - pad).toInt(), (bb[1] - pad).toInt(), (bb[2] - bb[0] + 2 * pad).toInt(), (bb[3] - bb[1] + 2 * pad).toInt())
+            }
+        }
         g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
         g.color = Color(0x8A6F62)
         g.font = Font("SansSerif", Font.PLAIN, 18)

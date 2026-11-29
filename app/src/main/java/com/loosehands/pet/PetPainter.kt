@@ -37,8 +37,14 @@ object PetPainter {
 
     private val defaultPalette = PetPalette(PetPalette.ORIGINAL)
 
-    /** (ox, oy)는 이 캔버스의 왼쪽 위가 화면에서 어디인지예요. */
+    /** 펫과 효과를 한 캔버스에 다 그려요(설정 화면 미리보기용). (ox, oy)는 캔버스 왼쪽 위의 화면 위치. */
     fun draw(c: Canvas, e: PetEngine, ox: Float, oy: Float, palette: PetPalette = defaultPalette) {
+        drawPet(c, e, ox, oy, palette)
+        drawParticles(c, e, ox, oy)
+    }
+
+    /** 펫 몸과 그림자만 */
+    fun drawPet(c: Canvas, e: PetEngine, ox: Float, oy: Float, palette: PetPalette = defaultPalette) {
         cellPaints[Cell.BODY].color = palette.body
         cellPaints[Cell.SHADE].color = palette.shade
         cellPaints[Cell.EYE].color = palette.eye
@@ -72,8 +78,11 @@ object PetPainter {
             c.drawRect(l, t, l + cell.w * u + extra, t + cell.h * u + extra, cellPaints[cell.kind])
         }
         c.restore()
+    }
 
-        for (p in e.particles) drawParticle(c, p, u, ox, oy)
+    /** 하트, Z, 별 같은 효과만 */
+    fun drawParticles(c: Canvas, e: PetEngine, ox: Float, oy: Float) {
+        for (p in e.particles) drawParticle(c, p, e.unit, ox, oy)
     }
 
     private fun drawParticle(c: Canvas, p: Particle, u: Float, ox: Float, oy: Float) {

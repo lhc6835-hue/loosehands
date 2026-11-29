@@ -380,6 +380,65 @@ class PetEngine(private val rnd: Random = Random.Default) {
         return cachedCells
     }
 
+    /**
+     * 지금 그려지는 펫 몸(그림자 포함)이 화면에서 차지하는 사각형 [left, top, right, bottom].
+     * 오버레이 창을 이 크기에 딱 맞춰서, 펫 주변 빈 곳은 터치가 아래 앱으로 가게 해요.
+     */
+    fun bounds(out: FloatArray) {
+        var minX = 0f
+        var minY = -1f
+        var maxX = 0f
+        var maxY = 0f
+        for (c in cells()) {
+            minX = min(minX, c.x)
+            maxX = max(maxX, c.x + c.w)
+            minY = min(minY, c.y)
+            maxY = max(maxY, c.y + c.h)
+        }
+        val u = unit
+        val fs = sx.value * facing
+        val ys = sy.value
+        val ta = Math.toRadians(tilt.value.toDouble())
+        val ct = cos(ta).toFloat()
+        val st = sin(ta).toFloat()
+        val aa = Math.toRadians(angle.value.toDouble())
+        val ca = cos(aa).toFloat()
+        val sa = sin(aa).toFloat()
+        val pivot = -tiltPivot * u
+        var l = Float.MAX_VALUE
+        var t = Float.MAX_VALUE
+        var r = -Float.MAX_VALUE
+        var b = -Float.MAX_VALUE
+        fun add(px: Float, py: Float) {
+            l = min(l, px)
+            r = max(r, px)
+            t = min(t, py)
+            b = max(b, py)
+        }
+        for (k in 0 until 4) {
+            val lx = (if (k % 2 == 0) minX else maxX) * u * fs
+            val ly = (if (k < 2) minY else maxY) * u * ys
+            // 기울기(피벗 기준) → 들썩임 → 면 회전 → 발 위치
+            val dy = ly - pivot
+            val tx = lx * ct - dy * st
+            val ty = lx * st + dy * ct + pivot + bob * u
+            add(x + tx * ca - ty * sa, y + tx * sa + ty * ca)
+        }
+        // 높이 뛰었을 땐 그림자까지 넣으면 터치 범위가 세로로 길어져서, 가까이 있을 때만 넣어요
+        if (shadow > 0.7f) {
+            val w = 4.2f * u * abs(sx.value)
+            val sa2 = Math.toRadians(shadowAngle.toDouble())
+            val dx = cos(sa2).toFloat()
+            val dy = sin(sa2).toFloat()
+            add(shadowX + dx * w - dy * 0.5f * u, shadowY + dy * w + dx * 0.5f * u)
+            add(shadowX - dx * w + dy * 0.5f * u, shadowY - dy * w - dx * 0.5f * u)
+        }
+        out[0] = l
+        out[1] = t
+        out[2] = r
+        out[3] = b
+    }
+
     // ─────────────────────────────────────────────────────
     // 화면 테두리 기하
     // ─────────────────────────────────────────────────────

@@ -25,6 +25,7 @@ import android.view.WindowManager
 import com.loosehands.pet.engine.PetEngine
 import com.loosehands.pet.engine.PetPalette
 import com.loosehands.pet.engine.PetWorld
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 /**
@@ -42,9 +43,10 @@ class PetService : Service() {
         const val EXTRA_PET = "pet"
         private const val CHANNEL = "pet"
         private const val NOTI_ID = 1
-        /** 펫 창 크기(칸 단위) */
-        private const val WIN_W = 24f
-        private const val WIN_H = 26f
+        /** 효과(하트, Z…) 창 투명도. 0.8 이하여야 아래 앱으로 터치가 통과돼요(안드로이드 12+) */
+        private const val FX_ALPHA = 0.75f
+        /** 다른 앱에서 타이핑 중일 때 펫 투명도. 두 마리가 겹쳐도 터치가 통과되게 낮게 */
+        private const val PASS_ALPHA = 0.5f
 
         @Volatile
         var isRunning = false
@@ -81,7 +83,7 @@ class PetService : Service() {
         }
         var palette = PetPalette(spec.color)
         val view = PetView(this@PetService, engine, palette)
-        val params = overlayParams((WIN_W * u).roundToInt(), (WIN_H * u).roundToInt())
+        val params = overlayParams(1, 1)
         val bubble = BubbleView(this@PetService).apply { setPalette(palette) }
         val bubbleParams = overlayParams(1, 1)
         var bubbleAdded = false
@@ -144,6 +146,7 @@ class PetService : Service() {
         u = prefs.sizeDp * dp
         updateScreen()
         syncPets()
+        addEffects()
         addImeProbe()
         registerReceiver(screenReceiver, IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
@@ -175,6 +178,8 @@ class PetService : Service() {
         slots.clear()
         probe?.let { try { wm.removeView(it) } catch (_: Exception) {} }
         probe = null
+        effects?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+        effects = null
         super.onDestroy()
     }
 
@@ -293,7 +298,7 @@ class PetService : Service() {
         placePetWindow(slot, force = true)
         if (passThrough) {
             slot.params.flags = slot.params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            slot.params.alpha = 0.8f
+            slot.params.alpha = PASS_ALPHA
         }
         val gesture = PetGesture(slot.engine) { openChat(slot.spec.id) }
         slot.view.setOnTouchListener { _, e -> gesture.onTouch(e.actionMasked, e.rawX, e.rawY, e.eventTime) }
@@ -341,22 +346,69 @@ class PetService : Service() {
         return if (id > 0) resources.getDimensionPixelSize(id) else 0
     }
 
+    private val bb = FloatArray(4)
+
+    /**
+     * 펫 창을 지금 펫 모양에 딱 맞는 크기로 놓아요. 창 안은 전부 터치를 가져가니까,
+     * 창이 작을수록 펫 주변을 눌러도 아래 앱이 제대로 받아요.
+     */
     private fun placePetWindow(slot: Slot, force: Boolean = false) {
-        // 벽이나 천장에 붙으면 그림이 돌아가니까 몸 가운데를 기준으로 창을 놓아요
         val e = slot.engine
-        val wx = (e.centerX - WIN_W / 2 * u).roundToInt()
-        val wy = (e.centerY - WIN_H / 2 * u).roundToInt()
-        // 창이 바닥선 아래(키보드, 내비게이션 바)로는 내려가지 않게 잘라요
-        val wh = (WIN_H * u).roundToInt().coerceAtMost((floorNow + 1.5f * u - wy).roundToInt()).coerceAtLeast(1)
+        e.bounds(bb)
+        val pad = 0.6f * u
+        val l = bb[0] - pad
+        val t = bb[1] - pad
+        val r = bb[2] + pad
+        // 창이 바닥선 아래(키보드, 내비게이션 바)로는 내려가지 않게 해요
+        val maxBottom = floorNow + 1.2f * u
+        val b = minOf(bb[3] + pad, maxBottom).coerceAtLeast(t + 1f)
+        // 크기가 매 프레임 바뀌면 창을 계속 새로 만들어야 해서, 칸 단위로 끊고 줄어들 땐 조금 기다려요
+        val q = u.coerceAtLeast(1f)
+        var w = (ceil((r - l) / q) * q).roundToInt()
+        var h = (ceil((b - t) / q) * q).roundToInt()
         val p = slot.params
-        if (force || wx != p.x || wy != p.y || wh != p.height) {
+        if (!force) {
+            if (p.width >= w && p.width - w < 3 * q) w = p.width
+            if (p.height >= h && p.height - h < 3 * q) h = p.height
+        }
+        val wx = (l - (w - (r - l)) / 2f).roundToInt()
+        val wy = minOf(t - (h - (b - t)) / 2f, maxBottom - h).roundToInt()
+        if (force || wx != p.x || wy != p.y || w != p.width || h != p.height) {
             p.x = wx
             p.y = wy
-            p.height = wh
+            p.width = w
+            p.height = h
             if (!force) wm.updateViewLayout(slot.view, p)
         }
         slot.view.originX = wx.toFloat()
         slot.view.originY = wy.toFloat()
+    }
+
+    // ── 효과 창 ─────────────────────────────────────────
+
+    /** 하트, Z, 별 같은 효과는 화면 전체를 덮는 터치 통과 창 하나에 몰아서 그려요 */
+    private inner class EffectsView : View(this@PetService) {
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            for (slot in slots.values) PetPainter.drawParticles(canvas, slot.engine, 0f, 0f)
+        }
+    }
+
+    private var effects: EffectsView? = null
+    private val effectsParams by lazy {
+        overlayParams(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT).apply {
+            flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            alpha = FX_ALPHA
+        }
+    }
+    private var effectsDirty = false
+
+    private fun addEffects() {
+        val v = EffectsView()
+        try {
+            wm.addView(v, effectsParams)
+            effects = v
+        } catch (_: Exception) {
+        }
     }
 
     // ── 프레임 ──────────────────────────────────────────
@@ -374,6 +426,10 @@ class PetService : Service() {
         lastFrame = t
         followKeyboard(dt)
         world.update(dt)
+        // 효과는 있을 때만 다시 그려요(마지막 한 번은 지우려고 더 그려요)
+        val anyFx = slots.values.any { it.engine.particles.isNotEmpty() }
+        if (anyFx || effectsDirty) effects?.invalidate()
+        effectsDirty = anyFx
         for (slot in slots.values) {
             placePetWindow(slot)
             slot.view.invalidate()
@@ -470,6 +526,11 @@ class PetService : Service() {
                 applyPassThrough(slot.params, slot.view)
                 if (slot.bubbleAdded) applyPassThrough(slot.bubbleParams, slot.bubble)
             }
+            // 타이핑 중엔 효과 창을 숨겨요(투명한 창이 겹치면 터치가 막힐 수 있어서)
+            effects?.let {
+                effectsParams.alpha = if (passThrough) 0f else FX_ALPHA
+                try { wm.updateViewLayout(it, effectsParams) } catch (_: Exception) {}
+            }
         }
     }
 
@@ -477,7 +538,7 @@ class PetService : Service() {
         p.flags = if (passThrough) p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         else p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
         // 안드로이드 12부터는 0.8보다 진한 창은 터치를 통과시켜주지 않아서 살짝 투명하게 해요
-        p.alpha = if (passThrough) 0.8f else 1f
+        p.alpha = if (passThrough) PASS_ALPHA else 1f
         try { wm.updateViewLayout(v, p) } catch (_: Exception) {}
     }
 
@@ -490,7 +551,7 @@ class PetService : Service() {
         if (!slot.bubbleAdded) {
             if (passThrough) {
                 slot.bubbleParams.flags = slot.bubbleParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                slot.bubbleParams.alpha = 0.8f
+                slot.bubbleParams.alpha = PASS_ALPHA
             } else {
                 slot.bubbleParams.flags = slot.bubbleParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
                 slot.bubbleParams.alpha = 1f

@@ -18,7 +18,7 @@ class PetView(context: Context, private val engine: PetEngine, var palette: PetP
     var originY = 0f
 
     override fun onDraw(canvas: Canvas) {
-        PetPainter.draw(canvas, engine, originX, originY, palette)
+        PetPainter.drawPet(canvas, engine, originX, originY, palette)
     }
 }
 
