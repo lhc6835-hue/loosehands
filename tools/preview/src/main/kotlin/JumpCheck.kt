@@ -23,6 +23,10 @@ fun main() {
     var floor = normalFloor
     world.setScreen(W, top, floor)
     world.spawnBall(W / 2f, floor - 30f)
+    world.setBattery(70, charging = false, full = false)
+    world.setClock(15, 0)
+    var level = 70
+    var charging = false
     val u = 12f
     val dt = 1f / 60f
     val bb = FloatArray(4)
@@ -108,6 +112,16 @@ fun main() {
                 world.releaseBall((rnd.nextFloat() - 0.5f) * 3000f, (rnd.nextFloat() - 0.7f) * 2500f)
                 ballDragUntil = -1f
             }
+        }
+        // 폰 상태: 배터리가 오르락내리락, 충전기 꽂았다 뺐다, 밤낮 바뀌기, 화면 껐다 켜기
+        if (rnd.nextFloat() < 0.004f) {
+            when (rnd.nextInt(4)) {
+                0 -> charging = !charging
+                1 -> level = rnd.nextInt(0, 101)
+                2 -> world.setClock(rnd.nextInt(24), rnd.nextInt(60))
+                else -> world.screenOn(if (rnd.nextBoolean()) 3600f else 30f)
+            }
+            world.setBattery(level, charging, charging && level >= 100)
         }
         // 20초마다 키보드 올렸다 내리기(앱처럼 바닥을 부드럽게 따라가요)
         val kb = (t % 20f) in 8f..14f

@@ -42,6 +42,8 @@ class PreviewPetView(context: Context, private val unitPx: Float) : View(context
     private var gesture: PetGesture? = null
     private var ballGesture: BallGesture? = null
     private var wantBall = true
+    /** 미리보기 펫들도 배터리/시간에 맞춰 지치거나 졸려해요 */
+    private val phone = PhoneWatcher(context, world)
 
     private val tick = object : Runnable {
         override fun run() {
@@ -103,10 +105,12 @@ class PreviewPetView(context: Context, private val unitPx: Float) : View(context
         running = true
         last = 0L
         postOnAnimation(tick)
+        phone.start()
     }
 
     override fun onDetachedFromWindow() {
         running = false
+        phone.stop()
         super.onDetachedFromWindow()
     }
 

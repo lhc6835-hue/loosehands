@@ -35,6 +35,8 @@ object PetPainter {
     private val GLYPH_STAR = listOf("..O..", ".OOO.", "OOOOO", ".OOO.", ".O.O.")
     private val GLYPH_NOTE = listOf("..OO", "..O.", "..O.", "OOO.", "OO..")
     private val GLYPH_QUESTION = listOf("OOO", "..O", ".O.", "...", ".O.")
+    private val GLYPH_BOLT = listOf("..OOO", ".OOO.", "OOOOO", "..OO.", ".OO..", ".O...")
+    private val GLYPH_SWEAT = listOf(".O.", ".O.", "OOO", "OOO", ".O.")
 
     private val defaultPalette = PetPalette(PetPalette.ORIGINAL)
 
@@ -190,6 +192,17 @@ object PetPainter {
                 particlePaint.color = EYE
                 particlePaint.alpha = (255 * fade(k)).toInt()
                 glyph(c, GLYPH_QUESTION, x, y, u * 0.5f, particlePaint)
+            }
+            Particle.BOLT -> {
+                particlePaint.color = 0xFFFFC93C.toInt()
+                particlePaint.alpha = (255 * fade(k)).toInt()
+                val pop = if (k < 0.15f) 0.5f + 3.3f * k else 1f
+                glyph(c, GLYPH_BOLT, x, y, u * 0.55f * pop, particlePaint)
+            }
+            Particle.SWEAT -> {
+                particlePaint.color = 0xFF7EC8F0.toInt()
+                particlePaint.alpha = (255 * fade(k)).toInt()
+                glyph(c, GLYPH_SWEAT, x, y, u * 0.45f, particlePaint)
             }
         }
     }

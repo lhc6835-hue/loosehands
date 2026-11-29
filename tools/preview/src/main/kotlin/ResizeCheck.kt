@@ -27,6 +27,13 @@ fun main() {
     var frames = 0
     while (t < 300f) {
         if ((t * 10).toInt() % 300 == 0) pets[(t / 30).toInt() % pets.size].command(listOf(PetCommand("roam")))
+        // 폰 상태 반응(충전 번쩍, 한숨, 기지개)도 창 안에 들어가는지 봐요
+        if (frames % 1200 == 600) {
+            val k = frames / 1200
+            world.setBattery(if (k % 3 == 1) 10 else 60, charging = k % 2 == 0, full = false)
+            world.setClock(if (k % 4 == 3) 2 else 14, 0)
+            world.screenOn(3600f)
+        }
         val dragging = t % 40f in 20f..23f
         val d = pets[1]
         if (dragging && !d.isDragging) d.beginDrag(d.x, d.y)

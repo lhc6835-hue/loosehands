@@ -95,6 +95,17 @@ class PetWorld(private val rnd: Random = Random.Default) {
     private val bb = FloatArray(4)
     private val bonkedAt = HashMap<Int, Float>()
 
+    // ── 폰 상태 ──
+    /** 배터리(%) — 아직 모르면 -1 */
+    private var battery = -1
+    private var charging = false
+    private var full = false
+    private var hour = 12
+    private var minute = 0
+    private var lastSigh = -999f
+    private class Pending(val at: Float, val pet: PetEngine, val f: (PetEngine) -> Unit)
+    private val pending = ArrayList<Pending>()
+
     fun add(e: PetEngine) {
         pets.add(e)
         e.onPlay = { me, game, with -> requestPlay(me, game, with) }
@@ -102,6 +113,8 @@ class PetWorld(private val rnd: Random = Random.Default) {
         e.friendsNote = { friendsOf(e) }
         e.onBall = { me -> playBallWith(me) }
         e.toyNote = { ballNote() }
+        e.phoneNote = { phoneNote() }
+        applyMood(e)
         if (sw > 0f) e.setScreen(sw, stop, sfloor)
     }
 
@@ -113,6 +126,8 @@ class PetWorld(private val rnd: Random = Random.Default) {
         e.friendsNote = null
         e.onBall = null
         e.toyNote = null
+        e.phoneNote = null
+        pending.removeAll { it.pet === e }
         ball?.let { if (it.held === e) it.held = null }
     }
 
@@ -126,6 +141,14 @@ class PetWorld(private val rnd: Random = Random.Default) {
     fun update(dtIn: Float) {
         val dt = dtIn.coerceIn(0f, 0.05f)
         time += dt
+        if (pending.isNotEmpty()) {
+            // 반응은 for 도중에 목록이 바뀌지 않게 먼저 골라내고 실행해요
+            val due = pending.filter { it.at <= time }
+            if (due.isNotEmpty()) {
+                pending.removeAll(due)
+                for (d in due) if (d.pet in pets) d.f(d.pet)
+            }
+        }
         for (p in pets) p.update(dt)
         ball?.let { updateBall(it, dt) }
         for (d in duets) if (!d.aborted && d.allReady) d.clock = if (d.clock < 0f) 0f else d.clock + dt
@@ -166,6 +189,82 @@ class PetWorld(private val rnd: Random = Random.Default) {
             o.comeTo(caller, side * 11f * ((k + 1) / 2))
         }
         if (k == 0) caller.shrug()
+    }
+
+    // ─────────────────────────────────────────────────────
+    // 폰 상태(배터리, 시간, 화면 켜짐)
+    // ─────────────────────────────────────────────────────
+
+    /**
+     * 배터리 상태가 바뀔 때마다 불러요. 처음 한 번은 기준만 잡고 반응하지 않아요.
+     * react가 false면(화면이 꺼져 있거나 잠겨 있으면) 기운만 바뀌고 번쩍/한숨 같은 반응은 안 해요
+     */
+    fun setBattery(level: Int, charging: Boolean, full: Boolean, react: Boolean = true) {
+        val first = battery < 0
+        val oldTired = tirednessFor(battery, this.charging)
+        val wasCharging = this.charging
+        val wasFull = this.full
+        battery = level.coerceIn(0, 100)
+        this.charging = charging
+        this.full = charging && (full || battery >= 100)
+        for (p in pets) applyMood(p)
+        if (first || !react) return
+        when {
+            charging && !wasCharging -> stagger { it.onPowerUp() }
+            !charging && wasCharging -> stagger { if (rnd.nextFloat() < 0.6f) it.onUnplugged() }
+            this.full && !wasFull -> stagger { it.onFullCharge() }
+        }
+        val newTired = tirednessFor(battery, charging)
+        // 배터리가 간당간당해지면 한숨(배터리가 왔다 갔다 해도 5분에 한 번만)
+        if (newTired > oldTired && time - lastSigh > 300f) {
+            lastSigh = time
+            stagger { it.onLowBattery() }
+        }
+    }
+
+    /** 지금 시각(0~23시, 분). 밤이면 졸려해요 */
+    fun setClock(hour: Int, minute: Int) {
+        this.hour = hour
+        this.minute = minute
+        for (p in pets) applyMood(p)
+    }
+
+    /** 화면이 켜졌어요. 한참(10분 넘게) 꺼져 있었으면 다들 기지개를 켜요 */
+    fun screenOn(offSeconds: Float) {
+        if (offSeconds >= 600f) stagger(0.3f, 1.2f) { it.onWakeUp() }
+    }
+
+    val isNight get() = hour >= 23 || hour < 6
+
+    private fun tirednessFor(level: Int, charging: Boolean) = when {
+        level < 0 || charging -> 0
+        level <= 5 -> 2
+        level <= 15 -> 1
+        else -> 0
+    }
+
+    private fun applyMood(p: PetEngine) {
+        p.tiredness = tirednessFor(battery, charging)
+        p.sleepy = isNight
+    }
+
+    /** 다 같이 똑같이 움직이면 어색하니까 마리마다 조금씩 늦게 */
+    private fun stagger(from: Float = 0.05f, to: Float = 0.7f, f: (PetEngine) -> Unit) {
+        for (p in pets) pending.add(Pending(time + from + (to - from) * rnd.nextFloat(), p, f))
+    }
+
+    private fun phoneNote(): String {
+        val parts = ArrayList<String>()
+        if (battery >= 0) {
+            val mood = when (tirednessFor(battery, charging)) {
+                2 -> " → 거의 방전이라 너는 녹초야. 아주 힘없이 말해"
+                1 -> " → 배터리가 얼마 없어서 너는 기운이 없어. 힘없이 말해"
+                else -> if (charging) " → 충전 중이라 기운이 나" else ""
+            }
+            parts.add("폰 배터리 %d%%%s%s".format(battery, if (charging) "(충전 중)" else "", mood))
+        }
+        parts.add("지금 시각 %02d:%02d%s".format(hour, minute, if (isNight) " → 밤이라 졸려" else ""))
+        return parts.joinToString(" / ")
     }
 
     // ─────────────────────────────────────────────────────
@@ -262,7 +361,7 @@ class PetWorld(private val rnd: Random = Random.Default) {
     }
 
     private fun exciteAll(b: Ball, chance: Float, except: PetEngine? = null) {
-        for (p in pets) if (p !== except && !p.isPlayingBall && p.canPlayBall() && rnd.nextFloat() < chance) p.startBall(b)
+        for (p in pets) if (p !== except && !p.isPlayingBall && p.canPlayBall() && rnd.nextFloat() < chance * p.playfulness) p.startBall(b)
     }
 
     private fun ballNote(): String {
@@ -401,6 +500,17 @@ class PetWorld(private val rnd: Random = Random.Default) {
     private fun ready(a: PetEngine, b: PetEngine) = time >= (cool[key(a, b)] ?: 0f)
 
     private fun scan() {
+        // 공놀이: 누가 차면 근처 친구들도 끼어들고, 공이 오래 가만히 있으면 가끔 누가 와서 굴려요(혼자여도)
+        val ball = this.ball
+        if (ball != null && !ball.grabbed) {
+            if (time - ball.lastKickAt < 0.3f) {
+                for (p in pets) if (!p.isPlayingBall && p.canPlayBall() && rnd.nextFloat() < 0.12f * p.playfulness) p.startBall(ball)
+            }
+            if (ball.held == null && ball.restTime > 4f && rnd.nextFloat() < 0.015f) {
+                pets.filter { !it.isPlayingBall && it.canPlayBall() && rnd.nextFloat() < it.playfulness }.randomOrNull(rnd)?.startBall(ball)
+            }
+        }
+
         if (pets.size < 2) return
         val u = pets[0].unit
 
@@ -430,7 +540,7 @@ class PetWorld(private val rnd: Random = Random.Default) {
             val a = pets[i]
             val b = pets[j]
             if (!a.isSocialAvailable || !b.isSocialAvailable || a.surface != b.surface) continue
-            if (abs(b.pos - a.pos) < u * 16f && ready(a, b) && rnd.nextFloat() < 0.3f) {
+            if (abs(b.pos - a.pos) < u * 16f && ready(a, b) && rnd.nextFloat() < 0.3f * min(a.playfulness, b.playfulness)) {
                 val kind = listOf(Social.GREET, Social.GREET, Social.HIGH_FIVE, Social.NUZZLE).random(rnd)
                 tryStart(kind, a, b, auto = true, force = false)
             }
@@ -448,20 +558,9 @@ class PetWorld(private val rnd: Random = Random.Default) {
             }
         }
 
-        // 6) 공놀이: 누가 차면 근처 친구들도 끼어들고, 공이 오래 가만히 있으면 가끔 누가 와서 굴려요
-        val ball = this.ball
-        if (ball != null && !ball.grabbed) {
-            if (time - ball.lastKickAt < 0.3f) {
-                for (p in pets) if (!p.isPlayingBall && p.canPlayBall() && rnd.nextFloat() < 0.12f) p.startBall(ball)
-            }
-            if (ball.held == null && ball.restTime > 4f && rnd.nextFloat() < 0.015f) {
-                pets.filter { !it.isPlayingBall && it.canPlayBall() }.randomOrNull(rnd)?.startBall(ball)
-            }
-        }
-
         // 7) 심심하면 같이 놀자고 해요(평균 20초에 한 번쯤)
         if (rnd.nextFloat() < 0.0125f) {
-            val avail = pets.filter { it.isSocialAvailable }
+            val avail = pets.filter { it.isSocialAvailable && rnd.nextFloat() < it.playfulness }
             if (avail.size >= 2) {
                 val a = avail.random(rnd)
                 val b = avail.filter { it !== a }.random(rnd)

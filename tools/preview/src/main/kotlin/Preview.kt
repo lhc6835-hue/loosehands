@@ -24,6 +24,7 @@ private var showBounds = false
 fun main(args: Array<String>) {
     if (args.getOrNull(1) == "keyboard") return keyboardDemo(File(args[0]).apply { mkdirs() })
     if (args.getOrNull(1) == "ball") return ballDemo(File(args[0]).apply { mkdirs() })
+    if (args.getOrNull(1) == "phone") return phoneDemo(File(args[0]).apply { mkdirs() })
     showBounds = args.getOrNull(1) == "bounds"
     val out = File(args.getOrElse(0) { "preview-frames" }).apply { mkdirs() }
     val W = 540
@@ -159,6 +160,66 @@ private fun ballDemo(out: File) {
     println("frames: $frame")
 }
 
+/** 폰 상태(배터리, 충전, 밤, 화면 켜기)에 따라 달라지는 모습 */
+private fun phoneDemo(out: File) {
+    val W = 540
+    val H = 960
+    val top = 40f
+    val floor = H - 30f
+    val world = PetWorld(Random(8))
+    world.unit = 11f
+    val pets = listOf("클로드", "모모", "코코").mapIndexed { i, n -> PetEngine(Random(50 + i)).apply { unit = 11f; name = n } }
+    val pals = listOf(PetPalette.ORIGINAL, 0xFF5AA9E6.toInt(), 0xFFE9C24A.toInt()).map { PetPalette(it) }
+    pets.forEach { world.add(it) }
+    world.setScreen(W.toFloat(), top, floor)
+    world.setBattery(60, charging = false, full = false)
+    world.setClock(14, 0)
+    pets[2].command(listOf(PetCommand("move_to", x = 1f, y = 0.4f), PetCommand("roam")))
+    var label = "배터리 60% · 오후 2시"
+    val dt = 1f / 30f
+    var t = 0f
+    var frame = 0
+    // 이번 프레임에 x초를 지나는지(부동소수 오차로 건너뛰지 않게 구간으로 봐요)
+    fun at(x: Float) = t >= x && t - dt < x
+    val lastAct = Array(pets.size) { "" }
+    val log = StringBuilder()
+    while (t < 56f) {
+        when {
+            at(4f) -> { label = "배터리 14%: 기운이 없어요"; world.setBattery(14, false, false) }
+            at(16f) -> { label = "배터리 4%: 녹초"; world.setBattery(4, false, false) }
+            at(24f) -> { label = "충전기 꽂으면 번쩍!"; world.setBattery(4, true, false) }
+            at(31f) -> { label = "충전 다 됐어요"; world.setBattery(100, true, true) }
+            at(35f) -> { label = "충전기 빼면 어?"; world.setBattery(100, false, false) }
+            at(37f) -> { label = "새벽 1시: 졸려요"; world.setClock(1, 0) }
+            at(50f) -> { label = "아침에 화면을 켜면 기지개"; world.setClock(8, 0); world.screenOn(3600f) }
+        }
+        world.update(dt)
+        for ((i, p) in pets.withIndex()) if (p.activityName != lastAct[i]) {
+            lastAct[i] = p.activityName
+            log.append("f=%d t=%.1f %s %s\n".format(frame, t, p.name, p.activityName))
+        }
+        val img = BufferedImage(W, H, BufferedImage.TYPE_INT_RGB)
+        val g = img.createGraphics()
+        g.color = if (world.isNight) Color(0xE9E6EE) else Color(0xFAF8F6)
+        g.fillRect(0, 0, W, H)
+        g.color = Color(0xE7E1DB)
+        g.stroke = BasicStroke(2f)
+        g.drawRect(0, top.toInt(), W - 1, (floor - top).toInt())
+        for ((i, p) in pets.withIndex()) draw(g, p, pals[i])
+        g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+        g.color = Color(0x8A6F62)
+        g.font = Font("SansSerif", Font.PLAIN, 18)
+        g.drawString(label, 16, 28)
+        g.dispose()
+        ImageIO.write(img, "png", File(out, "f_%04d.png".format(frame)))
+        frame++
+        t += dt
+    }
+    println("frames: $frame")
+    File(out, "describe.txt").writeText(pets.joinToString("\n") { it.describe() })
+    File(out, "activities.txt").writeText(log.toString())
+}
+
 private val BALL_ROWS = listOf("..RRRR..", ".RRRRRR.", "RWRRRRRR", "RWWRRRRR", "RRWWWRRR", "RRRRWWWR", ".RRRRRWD", "..DDDD..")
 
 private fun drawBall(g: Graphics2D, b: com.loosehands.pet.engine.Ball, u: Float, floorY: Float) {
@@ -274,6 +335,8 @@ private fun draw(g: Graphics2D, e: PetEngine, pal: PetPalette) {
             Particle.STAR -> glyph(g, listOf("..O..", ".OOO.", "OOOOO", ".OOO.", ".O.O."), p.x, p.y, u * 0.5f, Color(0xFF, 0xC9, 0x3C, a))
             Particle.NOTE -> glyph(g, listOf("..OO", "..O.", "..O.", "OOO.", "OO.."), p.x, p.y, u * 0.42f, Color(0x7A, 0x6C, 0xF0, a))
             Particle.QUESTION -> glyph(g, listOf("OOO", "..O", ".O.", "...", ".O."), p.x, p.y, u * 0.5f, Color(0x13, 0x13, 0x13, a))
+            Particle.BOLT -> glyph(g, listOf("..OOO", ".OOO.", "OOOOO", "..OO.", ".OO..", ".O..."), p.x, p.y, u * 0.55f, Color(0xFF, 0xC9, 0x3C, a))
+            Particle.SWEAT -> glyph(g, listOf(".O.", ".O.", "OOO", "OOO", ".O."), p.x, p.y, u * 0.45f, Color(0x7E, 0xC8, 0xF0, a))
         }
     }
 }

@@ -1,6 +1,7 @@
 package com.loosehands.pet
 
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -15,6 +16,7 @@ import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Choreographer
@@ -167,6 +169,14 @@ class PetService : Service() {
     private var lastFrame = 0L
     private var frameCount = 0L
     private var screenOn = true
+    /** 화면이 꺼진 시각(elapsedRealtime, ms). 다시 켜졌을 때 얼마나 꺼져 있었는지 재요 */
+    private var screenOffAt = 0L
+    /** 화면은 켜졌는데 잠금 화면이라 펫이 안 보여요. 잠금을 풀면 기지개 켜요 */
+    private var wakePending = false
+    private val keyguard by lazy { getSystemService(KeyguardManager::class.java) }
+    /** 펫이 보일 때만 배터리/화면 반응을 해요(잠금 화면엔 펫이 안 떠요) */
+    private fun petsVisible() = screenOn && keyguard?.isKeyguardLocked != true
+    private val phone by lazy { PhoneWatcher(this, world) { petsVisible() } }
     private var frameScheduled = false
 
     private val frameCallback = Choreographer.FrameCallback { t -> onFrame(t) }
@@ -198,7 +208,9 @@ class PetService : Service() {
         registerReceiver(screenReceiver, IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
         })
+        phone.start()
         scheduleFrame()
     }
 
@@ -225,6 +237,7 @@ class PetService : Service() {
         Choreographer.getInstance().removeFrameCallback(frameCallback)
         frameScheduled = false
         try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
+        phone.stop()
         for (slot in slots.values) removeSlotWindows(slot)
         slots.clear()
         probe?.let { try { wm.removeView(it) } catch (_: Exception) {} }
@@ -244,14 +257,30 @@ class PetService : Service() {
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
-                Intent.ACTION_SCREEN_OFF -> screenOn = false
+                Intent.ACTION_SCREEN_OFF -> {
+                    screenOn = false
+                    if (screenOffAt == 0L) screenOffAt = SystemClock.elapsedRealtime()
+                }
                 Intent.ACTION_SCREEN_ON -> {
                     screenOn = true
                     lastFrame = 0L
                     scheduleFrame()
+                    phone.updateClock()
+                    // 잠금 화면이면 펫이 안 보이니까 잠금을 풀 때까지 기다려요
+                    if (keyguard?.isKeyguardLocked == true) wakePending = true else wokeUp()
                 }
+                Intent.ACTION_USER_PRESENT -> if (wakePending) wokeUp()
             }
         }
+    }
+
+    /** 화면이 다시 보이게 됐어요. 한참 꺼져 있었으면 펫들이 기지개를 켜요 */
+    private fun wokeUp() {
+        wakePending = false
+        val off = screenOffAt
+        screenOffAt = 0L
+        if (off == 0L) return
+        world.screenOn((SystemClock.elapsedRealtime() - off) / 1000f)
     }
 
     // ── 알림 ────────────────────────────────────────────
