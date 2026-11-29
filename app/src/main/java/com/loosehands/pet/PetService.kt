@@ -54,6 +54,10 @@ class PetService : Service() {
         @Volatile
         var chatObstacleTop = -1
 
+        /** 접근성 키보드 감지 도우미가 알려주는 키보드 윗선(화면 y). 없으면 -1 */
+        @Volatile
+        var a11yImeTop = -1
+
         fun start(ctx: Context) {
             ctx.startForegroundService(Intent(ctx, PetService::class.java).setAction(ACTION_START))
         }
@@ -395,10 +399,15 @@ class PetService : Service() {
      */
     private fun addImeProbe() {
         val v = View(this)
+        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        // NOT_FOCUSABLE만 있으면 "키보드랑 상관없는 창"이라 키보드 위로 올라가고 키보드 정보도 못 받아요.
+        // ALT_FOCUSABLE_IM을 같이 주면 "키보드를 쓰는 창"으로 취급돼서, 키보드가 이 창(과 펫들) 위에 그려지고
+        // 키보드 영역도 알려줘요. 안드로이드 11 이하에선 앱 입력에 영향을 줄 수 있어서 12부터만 써요.
+        if (Build.VERSION.SDK_INT >= 31) flags = flags or WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
         val lp = WindowManager.LayoutParams(
             1, WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            flags,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -433,11 +442,22 @@ class PetService : Service() {
         return loc[1] + v.height
     }
 
+    /** 다른 앱 키보드 윗선(감지용 창이나 접근성 도우미 중 아는 쪽) */
+    private fun keyboardTop(): Int {
+        val a = a11yImeTop
+        return when {
+            a > 0 && imeTop > 0 -> minOf(a, imeTop)
+            a > 0 -> a
+            else -> imeTop
+        }
+    }
+
     private fun targetFloor(): Float {
         var f = normalFloor
         val chat = chatObstacleTop
         if (chat > 0) f = minOf(f, chat - 2 * dp)
-        if (imeTop > 0) f = minOf(f, imeTop - 2 * dp)
+        val kb = keyboardTop()
+        if (kb > 0) f = minOf(f, kb - 2 * dp)
         // 키보드가 아무리 커도 펫이 지낼 공간은 남겨둬요
         return f.coerceAtLeast(topF + 30 * u)
     }
@@ -451,7 +471,7 @@ class PetService : Service() {
             world.setScreen(screenW.toFloat(), topF, floorNow)
         }
         // 다른 앱에서 타이핑 중이면 펫을 살짝 투명하게 하고 터치는 통과시켜요
-        val typingElsewhere = imeTop > 0 && chatObstacleTop < 0
+        val typingElsewhere = keyboardTop() > 0 && chatObstacleTop < 0
         // 키보드가 올라오고 내려가는 중엔 잠깐 기다렸다가 바꿔요(깜빡임 방지)
         passThroughWait = if (typingElsewhere != passThrough) passThroughWait + dt else 0f
         if (passThroughWait > 0.25f) {

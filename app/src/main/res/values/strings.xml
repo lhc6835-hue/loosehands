@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">클로드 펫</string>
+    <string name="a11y_label">클로드 펫 키보드 감지</string>
+    <string name="a11y_desc">키보드가 화면 어디까지 올라왔는지만 확인해서, 펫들이 키보드 위로 내려오지 않게 해요. 다른 앱의 화면 내용은 읽지 않아요.</string>
 </resources>

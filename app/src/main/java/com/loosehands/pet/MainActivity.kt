@@ -38,6 +38,8 @@ class MainActivity : Activity() {
     private lateinit var modelGroup: RadioGroup
     private lateinit var sizeGroup: RadioGroup
     private lateinit var startButton: Button
+    private lateinit var kbStatus: TextView
+    private lateinit var kbButton: Button
     private lateinit var preview: PreviewPetView
     private lateinit var petsBox: LinearLayout
     private lateinit var addButton: Button
@@ -131,6 +133,24 @@ class MainActivity : Activity() {
         if (sizeGroup.checkedRadioButtonId == -1) sizeGroup.check(sizeIds[1])
         c4.addView(sizeGroup)
 
+        // 5. 키보드 감지 도우미(선택)
+        val c5 = card(col, "5. 키보드 감지 도우미 (선택)")
+        c5.addView(text(
+            "키보드가 올라왔는데도 펫들이 자판 위에 있으면 이걸 켜주세요. 키보드 창의 위치만 확인하고, 다른 앱 화면 내용은 읽지 않아요.",
+            13f, soft,
+        ))
+        kbStatus = text("", 14f, ink).apply { setPadding(0, px(6), 0, px(4)) }
+        c5.addView(kbStatus)
+        kbButton = outlineButton("접근성 설정 열기") {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            Toast.makeText(this, "설치된 앱(또는 설치된 서비스) → '클로드 펫 키보드 감지'를 켜주세요.", Toast.LENGTH_LONG).show()
+        }
+        c5.addView(kbButton)
+        c5.addView(text(
+            "목록에서 회색으로 눌리지 않거나 '제한된 설정'이라고 나오면: 설정 → 애플리케이션 → 클로드 펫 → 오른쪽 위 ⋮ → '제한된 설정 허용'을 먼저 눌러주세요. 직접 설치한 앱이라 한 번 거쳐야 해요.",
+            12f, soft,
+        ).apply { setPadding(0, px(8), 0, 0) })
+
         // 꺼내기 / 집어넣기
         startButton = button("") { toggle() }.apply {
             textSize = 17f
@@ -169,6 +189,9 @@ class MainActivity : Activity() {
         permStatus.text = if (ok) "켜져 있어요. 준비 완료!" else "아직 꺼져 있어요. 이게 있어야 펫이 다른 앱 위에 나타나요."
         permButton.visibility = if (ok) View.GONE else View.VISIBLE
         startButton.text = if (PetService.isRunning) "펫 집어넣기" else "펫 꺼내기"
+        val kbOn = KeyboardWatcher.isEnabled(this)
+        kbStatus.text = if (kbOn) "켜져 있어요." else "꺼져 있어요."
+        kbButton.text = if (kbOn) "접근성 설정에서 끄기" else "접근성 설정 열기"
     }
 
     private fun save() {
