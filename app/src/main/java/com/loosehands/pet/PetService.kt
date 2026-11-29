@@ -54,10 +54,6 @@ class PetService : Service() {
         @Volatile
         var chatObstacleTop = -1
 
-        /** 접근성 키보드 감지 도우미가 알려주는 키보드 윗선(화면 y). 없으면 -1 */
-        @Volatile
-        var a11yImeTop = -1
-
         fun start(ctx: Context) {
             ctx.startForegroundService(Intent(ctx, PetService::class.java).setAction(ACTION_START))
         }
@@ -442,15 +438,8 @@ class PetService : Service() {
         return loc[1] + v.height
     }
 
-    /** 다른 앱 키보드 윗선(감지용 창이나 접근성 도우미 중 아는 쪽) */
-    private fun keyboardTop(): Int {
-        val a = a11yImeTop
-        return when {
-            a > 0 && imeTop > 0 -> minOf(a, imeTop)
-            a > 0 -> a
-            else -> imeTop
-        }
-    }
+    /** 다른 앱 키보드 윗선(감지용 창이 알려줘요) */
+    private fun keyboardTop(): Int = imeTop
 
     private fun targetFloor(): Float {
         var f = normalFloor
