@@ -1,0 +1,116 @@
+package com.loosehands.pet
+
+import android.graphics.Canvas
+import android.graphics.Paint
+import com.loosehands.pet.engine.Cell
+import com.loosehands.pet.engine.Particle
+import com.loosehands.pet.engine.PetEngine
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
+/** 엔진 상태를 캔버스에 그려요. 오버레이 창과 설정 화면 미리보기가 같이 써요. */
+object PetPainter {
+    const val BODY = 0xFFD97656.toInt()
+    const val SHADE = 0xFFBC664A.toInt()
+    const val HANDLE = 0xFF8A8A8A.toInt()
+    const val HEAD = 0xFF5E5E5E.toInt()
+    const val EYE = 0xFF131313.toInt()
+
+    private fun solid(color: Int) = Paint().apply {
+        this.color = color
+        style = Paint.Style.FILL
+        isAntiAlias = false
+    }
+
+    private val cellPaints = arrayOf(solid(BODY), solid(SHADE), solid(HANDLE), solid(HEAD), solid(EYE))
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF000000.toInt() }
+    private val particlePaint = solid(0xFFFFFFFF.toInt())
+
+    private val GLYPH_Z = listOf("OOOO", "..O.", ".O..", "OOOO")
+    private val GLYPH_BANG = listOf("O", "O", "O", ".", "O")
+    private val GLYPH_HEART = listOf(".O.O.", "OOOOO", "OOOOO", ".OOO.", "..O..")
+
+    /** (ox, oy)는 이 캔버스의 왼쪽 위가 화면에서 어디인지예요. */
+    fun draw(c: Canvas, e: PetEngine, ox: Float, oy: Float) {
+        val u = e.unit
+        val fx = e.x - ox
+        val fy = e.y - oy
+
+        if (e.shadow > 0.02f) {
+            val w = 4.2f * u * (0.55f + 0.45f * e.shadow) * abs(e.sx.value)
+            shadowPaint.alpha = (38 * e.shadow).toInt()
+            val sy = e.perchY - oy
+            c.drawOval(fx - w, sy - 0.45f * u, fx + w, sy + 0.45f * u, shadowPaint)
+        }
+
+        c.save()
+        c.translate(fx, fy + e.bob * u)
+        c.rotate(e.tilt.value, 0f, -e.tiltPivot * u)
+        c.scale(e.sx.value * e.facing, e.sy.value)
+        // 칸 사이에 실금이 보이지 않도록 살짝 겹쳐 그려요
+        val seam = 0.7f / max(0.3f, min(abs(e.sx.value), abs(e.sy.value)))
+        for (cell in e.cells()) {
+            val l = cell.x * u
+            val t = cell.y * u
+            val extra = if (cell.kind == Cell.EYE) 0f else seam
+            c.drawRect(l, t, l + cell.w * u + extra, t + cell.h * u + extra, cellPaints[cell.kind])
+        }
+        c.restore()
+
+        for (p in e.particles) drawParticle(c, p, u, ox, oy)
+    }
+
+    private fun drawParticle(c: Canvas, p: Particle, u: Float, ox: Float, oy: Float) {
+        val x = p.x - ox
+        val y = p.y - oy
+        val k = p.progress
+        when (p.kind) {
+            Particle.SPARK -> {
+                particlePaint.color = 0xFFFFD37A.toInt()
+                particlePaint.alpha = (255 * (1f - k)).toInt()
+                val s = u * 0.45f
+                c.drawRect(x - s / 2, y - s / 2, x + s / 2, y + s / 2, particlePaint)
+            }
+            Particle.DUST -> {
+                particlePaint.color = 0xFFCDBFB3.toInt()
+                particlePaint.alpha = (200 * (1f - k)).toInt()
+                val s = u * (0.5f + 0.4f * k)
+                c.drawRect(x - s / 2, y - s / 2, x + s / 2, y + s / 2, particlePaint)
+            }
+            Particle.Z -> {
+                particlePaint.color = 0xFF8A8F9E.toInt()
+                particlePaint.alpha = (255 * fade(k)).toInt()
+                glyph(c, GLYPH_Z, x, y, u * (0.32f + 0.22f * k), particlePaint)
+            }
+            Particle.BANG -> {
+                particlePaint.color = EYE
+                particlePaint.alpha = (255 * fade(k)).toInt()
+                val pop = if (k < 0.2f) 0.6f + 2f * k else 1f
+                glyph(c, GLYPH_BANG, x, y, u * 0.55f * pop, particlePaint)
+            }
+            Particle.HEART -> {
+                particlePaint.color = 0xFFE5627C.toInt()
+                particlePaint.alpha = (255 * fade(k)).toInt()
+                glyph(c, GLYPH_HEART, x, y, u * 0.45f, particlePaint)
+            }
+        }
+    }
+
+    private fun fade(k: Float) = if (k < 0.7f) 1f else (1f - (k - 0.7f) / 0.3f)
+
+    private fun glyph(c: Canvas, rows: List<String>, cx: Float, cy: Float, cell: Float, paint: Paint) {
+        val w = rows.maxOf { it.length } * cell
+        val h = rows.size * cell
+        val left = cx - w / 2
+        val top = cy - h / 2
+        for ((r, row) in rows.withIndex()) {
+            for ((col, ch) in row.withIndex()) {
+                if (ch != 'O') continue
+                val l = left + col * cell
+                val t = top + r * cell
+                c.drawRect(l, t, l + cell + 0.5f, t + cell + 0.5f, paint)
+            }
+        }
+    }
+}
