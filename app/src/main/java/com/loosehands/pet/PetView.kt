@@ -12,13 +12,17 @@ import com.loosehands.pet.engine.PetWorld
 import com.loosehands.pet.engine.Sprites
 import kotlin.math.hypot
 
-/** 오버레이 창 안에서 펫 한 마리를 그리는 뷰. 창이 펫을 따라 움직이고, origin은 창의 화면 위치예요. */
+/**
+ * 오버레이 창 안에서 펫 한 마리를 그리는 뷰. 창이 펫을 따라 움직여요.
+ * 그릴 때는 시스템이 실제로 창을 놓은 위치를 기준으로 그려서, 창 이동이 한두 프레임 늦게
+ * 반영되더라도 펫이 엉뚱한 곳에 나타나지 않아요.
+ */
 class PetView(context: Context, private val engine: PetEngine, var palette: PetPalette) : View(context) {
-    var originX = 0f
-    var originY = 0f
+    private val loc = IntArray(2)
 
     override fun onDraw(canvas: Canvas) {
-        PetPainter.drawPet(canvas, engine, originX, originY, palette)
+        getLocationOnScreen(loc)
+        PetPainter.drawPet(canvas, engine, loc[0].toFloat(), loc[1].toFloat(), palette)
     }
 }
 
@@ -92,7 +96,7 @@ class PreviewPetView(context: Context, private val unitPx: Float) : View(context
                 .minByOrNull { hypot(event.x - it.centerX, event.y - it.centerY) }
                 ?.takeIf { hypot(event.x - it.centerX, event.y - it.centerY) < it.unit * 8f }
                 ?: return false
-            gesture = PetGesture(e) {}
+            gesture = PetGesture(e, onTap = {})
             parent?.requestDisallowInterceptTouchEvent(true)
         }
         val g = gesture ?: return false

@@ -43,6 +43,8 @@ class PetService : Service() {
         const val EXTRA_PET = "pet"
         private const val CHANNEL = "pet"
         private const val NOTI_ID = 1
+        /** 들고 있거나 떨어질 때 창 크기(칸). 대롱대롱 기울어진 모습까지 들어가는 크기 */
+        private const val AIR_SIZE = 19f
         /** 효과(하트, Z…) 창 투명도. 0.8 이하여야 아래 앱으로 터치가 통과돼요(안드로이드 12+) */
         private const val FX_ALPHA = 0.75f
         /** 다른 앱에서 타이핑 중일 때 펫 투명도. 두 마리가 겹쳐도 터치가 통과되게 낮게 */
@@ -90,8 +92,10 @@ class PetService : Service() {
         var bubbleHideAt = Float.MAX_VALUE
         val chat = ClaudeChat(prefs)
         var seq = 0
-        /** 들고 있거나 떨어지는 동안 창을 화면 전체로 펼쳐둔 상태 */
-        var expanded = false
+        /** 손가락이 펫에 닿아 있음 */
+        var pressed = false
+        /** 들기/떨어지기용 큰 창 상태 */
+        var big = false
         /** 창을 줄여도 될 만큼 작아진 게 언제부터였는지(초). 아니면 -1 */
         var shrinkSince = -1f
 
@@ -304,7 +308,7 @@ class PetService : Service() {
             slot.params.flags = slot.params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
             slot.params.alpha = PASS_ALPHA
         }
-        val gesture = PetGesture(slot.engine) { openChat(slot.spec.id) }
+        val gesture = PetGesture(slot.engine, onPress = { slot.pressed = it }) { openChat(slot.spec.id) }
         slot.view.setOnTouchListener { _, e -> gesture.onTouch(e.actionMasked, e.rawX, e.rawY, e.eventTime) }
         wm.addView(slot.view, slot.params)
         slot.bubble.setOnClickListener { hideBubble(slot) }
@@ -356,32 +360,17 @@ class PetService : Service() {
      * 펫 창을 펫 모양에 맞는 크기로 놓아요. 창 안은 전부 터치를 가져가니까 창이 작을수록
      * 펫 주변을 눌러도 아래 앱이 제대로 받아요.
      *
-     * 다만 창 크기를 바꾸면 안드로이드가 새 크기로 다시 그릴 때까지 창을 붙잡아둬서 움직임이 끊겨요.
-     * 그래서 크기는 되도록 안 바꾸고(커질 땐 여유 있게, 줄어드는 건 한참 작아진 상태일 때만),
-     * 들고 있거나 떨어지는 동안엔 화면 전체로 한 번 펼쳐두고 그 안에서만 그려요.
+     * 창 크기를 바꾸면 안드로이드가 새 크기로 다시 그릴 때까지 창을 붙잡아둬서, 그동안 펫이 멈춰 보여요.
+     * 그래서 크기는 펫이 가만히 있을 때 바꾸고, 빠르게 움직이는 동안엔 위치만 옮겨요.
+     *  - 손가락이 닿는 순간(아직 안 움직일 때) 들기용 큰 정사각형으로 미리 바꿔두고
+     *  - 들고 다니거나 떨어지는 동안엔 크기는 그대로, 위치만 따라가요
+     *  - 평소엔 커질 땐 바로(한 칸 여유), 작아지는 건 0.8초 동안 계속 작을 때만
      */
     private fun placePetWindow(slot: Slot, force: Boolean = false) {
         val e = slot.engine
         val p = slot.params
         val maxBottom = floorNow + 1.2f * u
-
-        if (e.isAirborne) {
-            val fullH = maxBottom.roundToInt()
-            if (!slot.expanded || p.height != fullH || p.width != screenW) {
-                slot.expanded = true
-                p.x = 0
-                p.y = 0
-                p.width = screenW
-                p.height = fullH
-                if (!force) wm.updateViewLayout(slot.view, p)
-            }
-            slot.view.originX = 0f
-            slot.view.originY = 0f
-            return
-        }
-        val wasExpanded = slot.expanded
-        slot.expanded = false
-
+        val q = u.coerceAtLeast(1f)
         e.bounds(bb)
         val pad = 0.6f * u
         val l = bb[0] - pad
@@ -389,16 +378,27 @@ class PetService : Service() {
         val r = bb[2] + pad
         // 창이 바닥선 아래(키보드, 내비게이션 바)로는 내려가지 않게 해요
         val b = minOf(bb[3] + pad, maxBottom).coerceAtLeast(t + 1f)
-        val q = u.coerceAtLeast(1f)
         val tw = (ceil((r - l) / q) * q).roundToInt()
         val th = (ceil((b - t) / q) * q).roundToInt()
         var w = p.width
         var h = p.height
-        if (force || wasExpanded) {
+
+        if (e.isAirborne || slot.pressed) {
+            val air = (AIR_SIZE * u).roundToInt()
+            w = maxOf(w, air, tw)
+            h = maxOf(h, air, th)
+            slot.big = true
+            slot.shrinkSince = -1f
+        } else if (force) {
             w = tw
             h = th
             slot.shrinkSince = -1f
         } else {
+            if (slot.big) {
+                // 방금 착지했어요. 줄이는 건 조금 가만히 있은 다음에
+                slot.big = false
+                slot.shrinkSince = world.time
+            }
             // 커져야 하면 바로, 한 칸 여유 있게
             if (tw > w) w = (tw + q).roundToInt()
             if (th > h) h = (th + q).roundToInt()
@@ -415,8 +415,9 @@ class PetService : Service() {
                 slot.shrinkSince = -1f
             }
         }
-        val wx = (l - (w - (r - l)) / 2f).roundToInt()
-        val wy = minOf(t - (h - (b - t)) / 2f, maxBottom - h).roundToInt()
+        // 펫이 창 가운데 오게(바닥 아래로는 안 내려가게) 놓아요
+        val wx = ((l + r) / 2f - w / 2f).roundToInt()
+        val wy = minOf((t + b) / 2f - h / 2f, maxBottom - h).roundToInt()
         if (force || wx != p.x || wy != p.y || w != p.width || h != p.height) {
             p.x = wx
             p.y = wy
@@ -424,8 +425,6 @@ class PetService : Service() {
             p.height = h
             if (!force) wm.updateViewLayout(slot.view, p)
         }
-        slot.view.originX = wx.toFloat()
-        slot.view.originY = wy.toFloat()
     }
 
     // ── 효과 창 ─────────────────────────────────────────

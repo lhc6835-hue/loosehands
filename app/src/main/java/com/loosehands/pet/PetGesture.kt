@@ -14,7 +14,12 @@ import kotlin.math.max
  *
  * 좌표는 화면 좌표(rawX/rawY)를 넣어주면 돼요.
  */
-class PetGesture(private val engine: PetEngine, private val onTap: () -> Unit) {
+class PetGesture(
+    private val engine: PetEngine,
+    /** 손가락이 닿았을 때/떨어졌을 때(창 크기를 미리 바꿔두려고) */
+    private val onPress: (Boolean) -> Unit = {},
+    private val onTap: () -> Unit,
+) {
     companion object {
         /** 이만큼 누르고 있으면 움직이지 않아도 집어요 */
         private const val HOLD_MS = 160L
@@ -51,6 +56,7 @@ class PetGesture(private val engine: PetEngine, private val onTap: () -> Unit) {
                 vx = 0f; vy = 0f
                 maxDist = 0f
                 dragging = false
+                onPress(true)
                 handler.postDelayed(hold, HOLD_MS)
             }
             MotionEvent.ACTION_MOVE -> {
@@ -73,11 +79,13 @@ class PetGesture(private val engine: PetEngine, private val onTap: () -> Unit) {
                     onTap()
                 }
                 dragging = false
+                onPress(false)
             }
             MotionEvent.ACTION_CANCEL -> {
                 handler.removeCallbacks(hold)
                 if (dragging) engine.endDrag(0f, 0f)
                 dragging = false
+                onPress(false)
             }
         }
         return true
