@@ -25,3 +25,9 @@ tasks.register<JavaExec>("apiCheck") {
     mainClass.set("ApiCheckKt")
     classpath = sourceSets["main"].runtimeClasspath
 }
+
+tasks.register<JavaExec>("resizeCheck") {
+    group = "verification"
+    mainClass.set("ResizeCheckKt")
+    classpath = sourceSets["main"].runtimeClasspath
+}

@@ -90,6 +90,10 @@ class PetService : Service() {
         var bubbleHideAt = Float.MAX_VALUE
         val chat = ClaudeChat(prefs)
         var seq = 0
+        /** 들고 있거나 떨어지는 동안 창을 화면 전체로 펼쳐둔 상태 */
+        var expanded = false
+        /** 창을 줄여도 될 만큼 작아진 게 언제부터였는지(초). 아니면 -1 */
+        var shrinkSince = -1f
 
         fun update(sp: PetSpec) {
             spec = sp
@@ -349,27 +353,67 @@ class PetService : Service() {
     private val bb = FloatArray(4)
 
     /**
-     * 펫 창을 지금 펫 모양에 딱 맞는 크기로 놓아요. 창 안은 전부 터치를 가져가니까,
-     * 창이 작을수록 펫 주변을 눌러도 아래 앱이 제대로 받아요.
+     * 펫 창을 펫 모양에 맞는 크기로 놓아요. 창 안은 전부 터치를 가져가니까 창이 작을수록
+     * 펫 주변을 눌러도 아래 앱이 제대로 받아요.
+     *
+     * 다만 창 크기를 바꾸면 안드로이드가 새 크기로 다시 그릴 때까지 창을 붙잡아둬서 움직임이 끊겨요.
+     * 그래서 크기는 되도록 안 바꾸고(커질 땐 여유 있게, 줄어드는 건 한참 작아진 상태일 때만),
+     * 들고 있거나 떨어지는 동안엔 화면 전체로 한 번 펼쳐두고 그 안에서만 그려요.
      */
     private fun placePetWindow(slot: Slot, force: Boolean = false) {
         val e = slot.engine
+        val p = slot.params
+        val maxBottom = floorNow + 1.2f * u
+
+        if (e.isAirborne) {
+            val fullH = maxBottom.roundToInt()
+            if (!slot.expanded || p.height != fullH || p.width != screenW) {
+                slot.expanded = true
+                p.x = 0
+                p.y = 0
+                p.width = screenW
+                p.height = fullH
+                if (!force) wm.updateViewLayout(slot.view, p)
+            }
+            slot.view.originX = 0f
+            slot.view.originY = 0f
+            return
+        }
+        val wasExpanded = slot.expanded
+        slot.expanded = false
+
         e.bounds(bb)
         val pad = 0.6f * u
         val l = bb[0] - pad
         val t = bb[1] - pad
         val r = bb[2] + pad
         // 창이 바닥선 아래(키보드, 내비게이션 바)로는 내려가지 않게 해요
-        val maxBottom = floorNow + 1.2f * u
         val b = minOf(bb[3] + pad, maxBottom).coerceAtLeast(t + 1f)
-        // 크기가 매 프레임 바뀌면 창을 계속 새로 만들어야 해서, 칸 단위로 끊고 줄어들 땐 조금 기다려요
         val q = u.coerceAtLeast(1f)
-        var w = (ceil((r - l) / q) * q).roundToInt()
-        var h = (ceil((b - t) / q) * q).roundToInt()
-        val p = slot.params
-        if (!force) {
-            if (p.width >= w && p.width - w < 3 * q) w = p.width
-            if (p.height >= h && p.height - h < 3 * q) h = p.height
+        val tw = (ceil((r - l) / q) * q).roundToInt()
+        val th = (ceil((b - t) / q) * q).roundToInt()
+        var w = p.width
+        var h = p.height
+        if (force || wasExpanded) {
+            w = tw
+            h = th
+            slot.shrinkSince = -1f
+        } else {
+            // 커져야 하면 바로, 한 칸 여유 있게
+            if (tw > w) w = (tw + q).roundToInt()
+            if (th > h) h = (th + q).roundToInt()
+            // 줄어드는 건 0.8초 동안 계속 작을 때만
+            val canShrink = tw < w - 2.5f * q || th < h - 2.5f * q
+            if (canShrink) {
+                if (slot.shrinkSince < 0f) slot.shrinkSince = world.time
+                if (world.time - slot.shrinkSince > 0.8f) {
+                    w = (tw + q).roundToInt()
+                    h = (th + q).roundToInt()
+                    slot.shrinkSince = -1f
+                }
+            } else {
+                slot.shrinkSince = -1f
+            }
         }
         val wx = (l - (w - (r - l)) / 2f).roundToInt()
         val wy = minOf(t - (h - (b - t)) / 2f, maxBottom - h).roundToInt()

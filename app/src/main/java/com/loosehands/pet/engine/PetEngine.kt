@@ -129,6 +129,8 @@ class PetEngine(private val rnd: Random = Random.Default) {
     val isSleeping get() = current is Sleep || (current as? SocialAct)?.duet?.kind == Social.SLEEP_TOGETHER
     val isHidden get() = (current as? Peek)?.hiding == true
     val isFree get() = free
+    /** 들려 있거나, 던져져서 떨어지거나, 벽에 달라붙는 중(빠르게 움직이는 때) */
+    val isAirborne get() = dragging || current is Fall || current is Drop || current is Attach
     /** 지금 면 위에서의 위치 */
     val pos get() = s
     /** 테두리 한 바퀴 위에서의 위치 */
