@@ -35,6 +35,7 @@ export class Player extends Character {
     if (this.move) return usedHands(this.move.def);
     return this.weapon.idleHands || [];
   }
+  onStep() { if (Math.abs(this.vx) > 180) this.game.fx.dust(this.x - this.facing * 18, this.y, 1, -this.facing, 0.45); }
   mv(name) { return MOVES[this.weapon.moves[name] || name]; }
   startAttack(name, opts = {}) {
     const def = MOVES[name];
@@ -106,7 +107,6 @@ export class Player extends Character {
       const acc = this.onGround ? 4600 : 2900;
       if (ax) { this.vx = approach(this.vx, ax * speed, acc * dt); if (!m || inCancel) this.facing = ax; }
       else this.vx = approach(this.vx, 0, (this.onGround ? 3800 : 1200) * dt);
-      if (this.onGround && Math.abs(this.vx) > 200) { this.stepDust -= dt; if (this.stepDust <= 0) { this.stepDust = 0.22; this.game.fx.dust(this.x - this.facing * 20, this.y, 1, -this.facing, 0.5); } }
     } else if (this.onGround) {
       this.vx = approach(this.vx, 0, 2400 * dt);
     }

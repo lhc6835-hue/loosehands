@@ -103,7 +103,7 @@ export function hatch(ctx, type) {
 export function drawBlob(ctx, o) {
   const w = o.w, h = o.h, hw = w / 2, facing = o.facing || 1;
   const sq = clamp(o.sq || 0, -0.12, 0.36), lean = o.lean || 0;
-  const sx = 1 + sq * 0.75, sy = 1 - sq;
+  const sx = (1 + sq * 0.75) * (o.turn ?? 1), sy = 1 - sq;
   const seed = o.seed || 1, amp = (o.jitter ?? 0.6) * Math.max(0.8, Math.sqrt(w / 74));
   const shape = SHAPES[o.shape || 'blob'];
   const lw = o.lw || 4;
@@ -139,7 +139,7 @@ export function drawBlob(ctx, o) {
   ctx.strokeStyle = ink;
   parts.forEach((d, i) => pressureStroke(ctx, d, lw * 2, seed + i * 17));
   // a tiny pen lift/overshoot where the stroke started (like the sketch)
-  if (!o.noLegs && o.eyes !== false) {
+  if (!o.noLegs && o.eyes !== false && o.tick !== false) {
     const bx = pts[0], by = pts[1];
     ctx.lineWidth = lw * 1.1; ctx.beginPath(); ctx.moveTo(bx - facing * 1, by + 2); ctx.lineTo(bx - facing * (3 + jit(seed, 1)), by + 7); ctx.stroke();
   }
@@ -156,7 +156,8 @@ export function drawFace(ctx, o, sx, sy, ink) {
   const lean = o.lean || 0;
   const ey = -h * (o.eyeY || 0.54) * sy;
   const lookX = (e.lookX || 0) * 2, lookY = (e.lookY || 0) * 2;
-  const baseX = (o.eyeX ?? 0.08) * hw * facing * sx + lean * -ey * facing * 0.38;
+  const ef = o.eyeFacing ?? facing;
+  const baseX = (o.eyeX ?? 0.08) * hw * ef * sx + lean * -ey * facing * 0.38 + (ef - facing) * hw * 0.12;
   const sp = (o.eyeSpread || 0.21) * hw * sx;
   const er = o.eyeR || 2.4;
   const elw = 2.6 * Math.max(1, er / 2.9);

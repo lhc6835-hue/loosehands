@@ -215,22 +215,35 @@ export class Character {
     // lean
     const targetLean = this.moveLean + (this.move ? 0 : clamp(this.vx / 2400, -0.12, 0.12) * this.facing);
     this.lean = damp(this.lean, targetLean, 22, dt);
-    // legs
+    // ---- walk cycle: step / plant / push-off, body hop, waddle ----
     const sp = Math.abs(this.vx);
-    if (this.onGround && sp > 40 && !this.move) {
-      const prev = this.legPhase;
-      this.legPhase += dt * (6 + sp * 0.03);
-      const lift = Math.min(1, sp / 300) * 5.5;
-      this.legL = [Math.sin(this.legPhase) * 5, Math.max(0, Math.sin(this.legPhase)) * lift];
-      this.legR = [Math.sin(this.legPhase + Math.PI) * 5, Math.max(0, Math.sin(this.legPhase + Math.PI)) * lift];
-      this.bob = Math.abs(Math.cos(this.legPhase)) * 1.5;
-      if (Math.floor(prev / Math.PI) !== Math.floor(this.legPhase / Math.PI)) this.onStep();
-    } else if (!this.onGround) {
-      const t = clamp(this.vy / 900, -1, 1);
-      this.legL = damp2(this.legL, [-2, 3 + t * 2], dt); this.legR = damp2(this.legR, [2, 3 - t * 2], dt);
-    } else {
-      this.legL = damp2(this.legL, [0, 0], dt); this.legR = damp2(this.legR, [0, 0], dt);
+    const walking = this.onGround && sp > 30 && !this.move;
+    this.walkAmt = damp(this.walkAmt || 0, walking ? Math.min(1, sp / 360) : 0, walking ? 14 : 10, dt);
+    const prevPhase = this.legPhase;
+    if (walking) this.legPhase += dt * (8.5 + sp * 0.016);
+    else if (this.walkAmt > 0.02) { // finish the current step instead of freezing mid-stride
+      const target = Math.ceil(this.legPhase / Math.PI) * Math.PI;
+      this.legPhase = Math.min(target, this.legPhase + dt * 9);
     }
+    if (walking && Math.floor(prevPhase / Math.PI) !== Math.floor(this.legPhase / Math.PI)) this.onStep();
+    const ph = this.legPhase, sn = Math.sin(ph), w = this.walkAmt;
+    const stride = 7.5 * w * (this.w / 76), liftH = 7 * w * (this.h / 74);
+    this.bob = Math.abs(sn) * 4.2 * w * (this.h / 74);        // hop up mid-stride
+    this.walkSq = Math.pow(1 - Math.abs(sn), 4) * 0.075 * w;  // squash on each foot plant
+    this.waddle = damp(this.waddle || 0, sn * 0.075 * w, 30, dt);
+    if (this.onGround) {
+      // lifted foot swings forward in an arc; planted foot slides back and stays on the floor
+      this.legL = [-Math.cos(ph) * stride, Math.max(0, sn) * liftH - this.bob];
+      this.legR = [Math.cos(ph) * stride, Math.max(0, -sn) * liftH - this.bob];
+      if (w < 0.02) { this.legL = damp2(this.legL, [0, 0], dt); this.legR = damp2(this.legR, [0, 0], dt); }
+    } else {
+      const t = clamp(this.vy / 900, -1, 1);
+      this.legL = damp2(this.legL, [-2.5, 4 + t * 2], dt); this.legR = damp2(this.legR, [2.5, 4 - t * 2], dt);
+    }
+    // idle breathing
+    this.breath = (this.onGround && !this.move && w < 0.2) ? Math.sin(this.anim * 2.6 + this.seed) * 0.022 : 0;
+    // smooth turn-around
+    this.faceS = damp(this.faceS ?? this.facing, this.facing, 26, dt);
     // blinking
     this.blink -= dt; if (this.blink < 0) { this.blinkT = 0.11; this.blink = R.range(1.8, 4.5); }
     if (this.blinkT > 0) this.blinkT -= dt;
@@ -253,7 +266,7 @@ export class Character {
         h.vx = (h.x - ox) / dt; h.vy = (h.y - oy) / dt;
       } else {
         const [rx, ry] = this.restPose(i);
-        [tx, ty] = this.handWorld(rx * this.w, ry * this.h + (i === 0 ? bob : -bob * 0.8));
+        [tx, ty] = this.handWorld(rx * this.w, ry * this.h + (i === 0 ? bob : -bob * 0.8) - (this.bob || 0) * 0.7);
         const ax = (tx - h.x) * h.k - h.vx * h.c;
         const ay = (ty - h.y) * h.k - h.vy * h.c;
         h.vx += ax * dt; h.vy += ay * dt;
@@ -298,7 +311,8 @@ export class Character {
   blobOpts(px, py) {
     const scale = this.scale;
     return {
-      w: this.w * scale, h: this.h * scale, sq: this.sq + (this.moveSq < 0 ? this.moveSq * 0.35 : this.moveSq), lean: this.lean, facing: this.facing,
+      w: this.w * scale, h: this.h * scale, sq: this.sq + (this.moveSq < 0 ? this.moveSq * 0.35 : this.moveSq) + (this.walkSq || 0) + (this.breath || 0),
+      turn: 0.8 + 0.2 * Math.abs(this.faceS ?? this.facing), eyeFacing: this.faceS ?? this.facing, tick: (this.walkAmt || 0) < 0.08 && this.onGround, lean: this.lean, facing: this.facing,
       legL: this.legL, legR: this.legR, fill: this.fill, lw: this.lw, seed: this.seed, shape: this.shape,
       eyes: this.faceState(), flash: this.flash > 0, noLegs: this.noLegs, pattern: this.patternType ? hatch(this.game.ctx, this.patternType) : null,
       faceInk: (this.patternType === 'dark' || this.fill === INK) ? PAPER : null,
@@ -327,7 +341,7 @@ export class Character {
     const vs = (h) => (h.vis >= 1 ? 1 : Ease.outBack(h.vis));
     const dh = (h, i) => { if (h.vis > 0.02) drawHand(ctx, hx(h), hy(h), h.r * this.scale * vs(h), this.handOpts(i, alpha)); };
     if (!bFront) dh(B, 1);
-    ctx.save(); ctx.translate(x, y);
+    ctx.save(); ctx.translate(x, y); ctx.rotate(this.waddle || 0); ctx.translate(0, -(this.bob || 0));
     drawBlob(ctx, this.blobOpts());
     this.drawExtras && this.drawExtras(ctx);
     ctx.restore();
