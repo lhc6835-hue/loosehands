@@ -253,15 +253,10 @@ export function drawHand(ctx, x, y, r, o = {}) {
     const parts = [catmullClosed(scalePts(FIST, r * 0.92, seed, amp), 4), capsule(0.5 * r, -0.3 * r, 1.35 * r, -0.36 * r, 0.17 * r)];
     finish(parts);
   } else {
-    finish([catmullClosed(scalePts(FIST, r, seed, amp), 4)]);
-    // finger creases
-    ctx.lineWidth = lw * 0.8; ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(0.8 * r, -0.12 * r); ctx.lineTo(0.6 * r, -0.1 * r);
-    ctx.moveTo(0.83 * r, 0.25 * r); ctx.lineTo(0.62 * r, 0.27 * r);
-    ctx.stroke();
-    // thumb tucked across the front of the fist
-    finish([capsule(-0.25 * r, -0.36 * r, 0.42 * r, -0.3 * r, 0.21 * r)]);
+    // round fist: a simple hand-drawn circle
+    const pts = [];
+    for (let i = 0; i < 9; i++) { const a = (i / 9) * TAU; const rr = r * (1 + (hash2(seed, i) * 2 - 1) * 0.03); pts.push(Math.cos(a) * rr + jit(seed + i * 2.3, 0.35), Math.sin(a) * rr + jit(seed + i * 4.1, 0.35)); }
+    finish([catmullClosed(pts, 4)]);
   }
   ctx.restore();
 }
